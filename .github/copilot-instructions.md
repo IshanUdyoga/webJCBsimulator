@@ -33,10 +33,10 @@ A browser-based, low-poly JCB excavator simulator. The player drives the machine
 - Hydraulic cylinders are added to `scene` with `addHydraulic(anchorA, anchorB)`, where anchors are rig-local `Object3D`s. `updateHydraulics()` must run right after `machine.updateMatrixWorld(true)` each frame so the cylinders stay attached to the joints.
 
 ## Terrain and simulation
-- Terrain is a height grid (`H`, with the untouched copy in `baseH`) mirrored into a `PlaneGeometry`. Modify `H` only through `dig()`, `dump()`, or similar helpers that conserve volume.
+- Terrain is a height grid (`H`, with the untouched copy in `baseH`) mirrored into a `PlaneGeometry`. Modify `H` only through `dig()`, `depositSoil()`, or `settleSoil()`, which conserve volume. Soil spilled from the bucket (`emitSoil()`, opened with H past `SPILL_OPEN`, or X) becomes pooled falling particles (`updateSoil()`, `soilMesh`) that deposit onto the ground on landing. `settleSoil()` moves soil off slopes steeper than `REPOSE` around each landing or digging point.
 - After changing `H`, set `terrainDirty = true`. Only call `syncTerrain()` when the terrain is dirty, not unconditionally every frame.
 - Use `forEachCellNear` for brush-style edits and `terrainH(x, z)` for sampling the height at a point.
-- Keep volume bookkeeping consistent: `state.load` must stay ≤ `MAX_LOAD`, and material removed from the ground must equal material added to the bucket (and the reverse on dump).
+- Keep volume bookkeeping consistent: `state.load` must stay ≤ `MAX_LOAD`, and material removed from the ground must equal material added to the bucket (and the reverse when soil lands).
 - Obstacle collision uses the `obstacles` array with `blockedAt(x, z)`. Register new solid props there.
 - Trees are obstacles with `g` (group) and `s` (scale). Felling must go through `fellTree()`, which removes the tree from `obstacles` before it starts falling. Falling trees are simulated in `updateFallingTrees()` and then split into logs and a crown by `breakTree()`. Debris is simulated in `updateDebris()` and is not an obstacle.
 - Bushes are decoration only. Do not add them to `obstacles`, so the machine drives through them.

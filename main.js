@@ -8,8 +8,7 @@ const N1 = SEG + 1;
 const MAX_LOAD = 2.5;       // bucket capacity (m³)
 const DIG_LOWER = 0.8;      // max lowering speed of ground under the tip (m/s)
 const DIG_RADIUS = 1.1;
-const DUMP_RATE = 1.8;      // m³/s
-const DUMP_RADIUS = 1.6;
+const DUMP_RATE = 1.8;      // m³/s, X empties the bucket
 const DRIVE_SPEED = 3.5;    // m/s
 const TURN_RATE = 0.9;      // rad/s at full track differential
 const SWING_RATE = 0.6;     // max swing speed (rad/s)
@@ -42,6 +41,16 @@ const TRACK_RESPONSE = 3;       // track belt spin-up and braking response (1/s)
 const ATTACH_ROLL_LEAN = 0.003;  // cab roll per unit tilt acceleration (rad per rad/s²)
 const BUCKET_KICK = 0.1;    // cab bounce per unit bucket acceleration (m/s² per rad/s²)
 const DIG_SHAKE = 0.012;    // cab jolt while the bucket digs into the ground (m)
+const SPILL_OPEN = -1.0;    // bucket angle (negative = open, H) where the cup opens enough for soil to spill (rad)
+const SPILL_FULL = 0.8;     // further opening (rad) for the full spill rate
+const SPILL_RATE = 2.0;     // soil spill rate from a fully open bucket (m³/s)
+const SOIL_PARTICLE = 0.02; // soil volume carried by each falling particle (m³)
+const SOIL_MAX = 400;       // falling soil particles in the pool
+const SOIL_SIZE = 0.12;     // falling soil particle size (m)
+const SOIL_SPREAD = 0.8;    // radius over which a landing particle spreads its soil (m)
+const REPOSE = 0.7;         // steepest stable slope, rise over run (about 35°)
+const RELAX_CELLS = 3;      // cells settled around each landing or digging point
+const RELAX_STEP = 0.35;    // share of an unstable slope moved per settling pass
 
 const clamp = THREE.MathUtils.clamp;
 
@@ -792,27 +801,117 @@ function dig(tip, dt) {
   for (let k = 0; k < cells.length; k += 2) H[cells[k]] -= cells[k + 1] * scale;
   state.load += volume * scale;
   terrainDirty = true;
+  queueRelax(tip.x, tip.z);
   statusText = 'Digging';
 }
 
-function dump(tip, dt) {
-  const amount = Math.min(state.load, DUMP_RATE * dt);
-  const cells = [];
+// ---------- Soil: spill from the bucket, falling particles, slope settling ----------
+const soilMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(SOIL_SIZE, SOIL_SIZE, SOIL_SIZE), mDirt, SOIL_MAX);
+soilMesh.castShadow = true;
+soilMesh.frustumCulled = false;
+soilMesh.count = 0;
+scene.add(soilMesh);
+const sPos = new Float32Array(SOIL_MAX * 3);
+const sVel = new Float32Array(SOIL_MAX * 3);
+let sCount = 0, soilAcc = 0, soilSeed = 9001;
+const soilRand = () => (soilSeed = (soilSeed * 16807) % 2147483647) / 2147483647;
+const soilDummy = new THREE.Object3D();
+const relaxQ = new Float32Array(256);
+let relaxN = 0;
+
+function queueRelax(x, z) {
+  if (relaxN < relaxQ.length) { relaxQ[relaxN++] = x; relaxQ[relaxN++] = z; }
+}
+
+// Launches soil particles from the bucket tip, taking their volume out of the load
+function emitSoil(tip, dirX, dirZ, rate, dt) {
+  soilAcc += rate * dt;
+  while (soilAcc >= SOIL_PARTICLE && state.load >= SOIL_PARTICLE && sCount < SOIL_MAX) {
+    soilAcc -= SOIL_PARTICLE;
+    state.load -= SOIL_PARTICLE;
+    const o = sCount * 3;
+    sPos[o] = tip.x + (soilRand() - 0.5) * 0.4;
+    sPos[o + 1] = tip.y;
+    sPos[o + 2] = tip.z + (soilRand() - 0.5) * 0.4;
+    sVel[o] = dirX * 0.6 + (soilRand() - 0.5) * 0.6;
+    sVel[o + 1] = 0.3 + 0.3 * soilRand();
+    sVel[o + 2] = dirZ * 0.6 + (soilRand() - 0.5) * 0.6;
+    sCount++;
+  }
+  soilAcc = Math.min(soilAcc, SOIL_PARTICLE);
+}
+
+// Adds a landed particle's volume to the heightfield, weighted around the landing point
+function depositSoil(x, z, vol) {
   let wsum = 0;
-  forEachCellNear(tip.x, tip.z, DUMP_RADIUS, (g, w) => { cells.push(g, w); wsum += w; });
-  if (wsum <= 0) return;
-  const k = amount / (wsum * CELL * CELL);
-  for (let i = 0; i < cells.length; i += 2) H[cells[i]] += cells[i + 1] * k;
-  state.load -= amount;
-  if (inZone(tip.x, tip.z)) {
-    state.delivered += amount;
+  forEachCellNear(x, z, SOIL_SPREAD, (g, w) => { wsum += w; });
+  if (wsum > 0) {
+    const k = vol / (wsum * CELL * CELL);
+    forEachCellNear(x, z, SOIL_SPREAD, (g, w) => { H[g] += w * k; });
+  }
+  queueRelax(x, z);
+  terrainDirty = true;
+  if (inZone(x, z)) {
+    state.delivered += vol;
     if (state.delivered >= TARGET_VOLUME && !state.complete) {
       state.complete = true;
       flash('Mission complete! 30 m³ delivered.');
     }
   }
+}
+
+function settlePair(a, b, limit) {
+  const d = H[a] - H[b];
+  const excess = Math.abs(d) - limit;
+  if (excess <= 0) return;
+  const move = excess * 0.5 * RELAX_STEP;
+  if (d > 0) { H[a] -= move; H[b] += move; } else { H[a] += move; H[b] -= move; }
+}
+
+// Moves soil off slopes steeper than the repose angle, so heaps and dig walls slump
+function settleSoil() {
+  if (relaxN === 0) return;
+  const limit = REPOSE * CELL;
+  for (let q = 0; q < relaxN; q += 2) {
+    const cc = Math.round((relaxQ[q] + WORLD / 2) / CELL);
+    const cr = Math.round((relaxQ[q + 1] + WORLD / 2) / CELL);
+    for (let r = Math.max(0, cr - RELAX_CELLS); r <= Math.min(SEG, cr + RELAX_CELLS); r++) {
+      for (let c = Math.max(0, cc - RELAX_CELLS); c <= Math.min(SEG, cc + RELAX_CELLS); c++) {
+        const i = r * N1 + c;
+        if (c < SEG) settlePair(i, i + 1, limit);
+        if (r < SEG) settlePair(i, i + N1, limit);
+      }
+    }
+  }
+  relaxN = 0;
   terrainDirty = true;
-  statusText = 'Dumping';
+}
+
+// Advances falling soil under gravity and deposits each particle when it reaches the ground
+function updateSoil(dt) {
+  for (let i = 0; i < sCount;) {
+    const o = i * 3;
+    sVel[o + 1] -= GRAVITY * dt;
+    sPos[o] += sVel[o] * dt;
+    sPos[o + 1] += sVel[o + 1] * dt;
+    sPos[o + 2] += sVel[o + 2] * dt;
+    if (sPos[o + 1] <= terrainH(sPos[o], sPos[o + 2]) + SOIL_SIZE / 2) {
+      depositSoil(sPos[o], sPos[o + 2], SOIL_PARTICLE);
+      sCount--;
+      const l = sCount * 3;
+      for (let j = 0; j < 3; j++) { sPos[o + j] = sPos[l + j]; sVel[o + j] = sVel[l + j]; }
+    } else {
+      i++;
+    }
+  }
+  soilMesh.count = sCount;
+  for (let i = 0; i < sCount; i++) {
+    const o = i * 3;
+    soilDummy.position.set(sPos[o], sPos[o + 1], sPos[o + 2]);
+    soilDummy.updateMatrix();
+    soilMesh.setMatrixAt(i, soilDummy.matrix);
+  }
+  soilMesh.instanceMatrix.needsUpdate = true;
 }
 
 // ---------- Tree felling and debris ----------
@@ -1075,11 +1174,14 @@ function update(dt) {
   updateJointAccel(dt);
   updateCab(dt, swingAcc, state.base.ax, state.base.ay, moving, state.base.lat, state.base.turnAcc);
 
-  // Digging / dumping at the bucket tip
+  // Digging at the bucket tip, or soil spilling out of an opened bucket (X empties it at once)
   tipObj.getWorldPosition(tipW);
   state.digging = false;
-  if (k('KeyX') && state.load > 0) {
-    dump(tipW, dt);
+  const openness = clamp((SPILL_OPEN - state.bucket) / SPILL_FULL, 0, 1);
+  const spillRate = k('KeyX') ? DUMP_RATE : SPILL_RATE * openness;
+  if (spillRate > 0 && state.load > 0) {
+    emitSoil(tipW, dirX, dirZ, spillRate, dt);
+    statusText = k('KeyX') ? 'Dumping' : 'Spilling';
   } else if (tipW.y < terrainH(tipW.x, tipW.z) - 0.05 && state.load < MAX_LOAD) {
     state.digging = true;
     dig(tipW, dt);
@@ -1087,6 +1189,8 @@ function update(dt) {
   checkToolHits();
   updateFallingTrees(dt);
   updateDebris(dt);
+  updateSoil(dt);
+  settleSoil();
   if (terrainDirty) {
     syncTerrain();
     terrainDirty = false;
