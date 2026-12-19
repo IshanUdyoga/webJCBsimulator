@@ -237,21 +237,40 @@ function addBox(parent, w, h, d, mat, x, y, z) {
   return m;
 }
 
+const mLight = new THREE.MeshBasicMaterial({ color: 0xfff2b3 });
+const mTail = new THREE.MeshBasicMaterial({ color: 0xff2a1a });
+const mBeacon = new THREE.MeshBasicMaterial({ color: 0xff9a00 });
+const pinGeo = new THREE.CylinderGeometry(0.06, 0.06, 0.8, 6).rotateZ(Math.PI / 2);
+const toothGeo = new THREE.ConeGeometry(0.07, 0.25, 4);
+const exhaustGeo = new THREE.CylinderGeometry(0.07, 0.07, 1.1, 6);
+const beaconGeo = new THREE.CylinderGeometry(0.1, 0.1, 0.15, 6);
+
+function addPart(parent, geo, mat, x, y, z) {
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, z);
+  m.castShadow = m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+
 const machine = new THREE.Group();
 machine.rotation.order = 'YXZ'; // yaw (heading) applied last, then pitch and roll
 scene.add(machine);
 
 // Undercarriage and tracks (local +Z is the machine's front)
 addBox(machine, 2.0, 0.35, 3.8, mDark, 0, 0.55, 0);
-const wheelGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.72, 8);
+const idlerGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.3, 10).rotateZ(Math.PI / 2);
+const sprocketGeo = new THREE.CylinderGeometry(0.3, 0.3, 0.32, 8).rotateZ(Math.PI / 2);
+const rollerGeo = new THREE.CylinderGeometry(0.2, 0.2, 0.08, 8).rotateZ(Math.PI / 2);
+const slewGeo = new THREE.CylinderGeometry(1.05, 1.05, 0.14, 12);
+addPart(machine, slewGeo, mDark, 0, 0.78, 0);                    // slew ring
 for (const s of [-1, 1]) {
-  addBox(machine, 0.7, 0.75, 4.6, mRubber, s * 1.15, 0.375, 0);
-  for (const z of [-2.3, 2.3]) {
-    const w = new THREE.Mesh(wheelGeo, mSteel);
-    w.rotation.z = Math.PI / 2;
-    w.position.set(s * 1.15, 0.38, z);
-    w.castShadow = true;
-    machine.add(w);
+  addBox(machine, 0.7, 0.75, 4.6, mRubber, s * 1.15, 0.375, 0);  // track
+  addBox(machine, 0.95, 0.1, 4.0, mDark, s * 1.17, 0.82, 0);     // track fender
+  addPart(machine, idlerGeo, mSteel, s * 1.15, 0.38, 2.3);       // front idler
+  addPart(machine, sprocketGeo, mDark, s * 1.15, 0.38, -2.3);    // rear sprocket
+  for (const z of [-1.5, -0.5, 0.5, 1.5]) {
+    addPart(machine, rollerGeo, mDark, s * 1.55, 0.4, z);        // side rollers
   }
 }
 
@@ -267,32 +286,108 @@ addBox(upper, 1.2, 0.8, 0.05, mGlass, -0.5, 1.6, 0.91);          // front window
 addBox(upper, 0.05, 0.8, 1.1, mGlass, -1.22, 1.6, 0.2);          // side window
 addBox(upper, 1.1, 0.8, 1.6, mYellow, 0.5, 1.3, -0.6);           // engine hood
 addBox(upper, 0.8, 0.6, 0.6, mDark, 0, 0.6, 0.7);                // boom mount
+for (const z of [-1.2, -1.0, -0.8]) addBox(upper, 0.9, 0.04, 0.08, mDark, 0.5, 1.73, z); // hood louvres
+addBox(upper, 0.04, 0.6, 1.0, mDark, 1.08, 1.3, -0.6);           // side grille
+addPart(upper, exhaustGeo, mDark, 0.85, 2.25, -1.3);             // exhaust stack
+addBox(upper, 0.12, 0.45, 1.4, mDark, 1.16, 0.42, -0.5);         // fuel tank
+for (const [px, pz] of [[-1.15, 0.85], [0.15, 0.85], [-1.15, -0.45], [0.15, -0.45]]) {
+  addBox(upper, 0.1, 1.3, 0.1, mDark, px, 1.55, pz);             // cab pillars
+}
+addBox(upper, 0.22, 0.12, 0.06, mLight, -0.95, 2.05, 0.95);      // headlights
+addBox(upper, 0.22, 0.12, 0.06, mLight, -0.05, 2.05, 0.95);
+addPart(upper, beaconGeo, mBeacon, -0.5, 2.4, 0.2);              // roof beacon
+addBox(upper, 0.06, 0.35, 0.2, mDark, -1.28, 1.9, 0.6);          // mirror
+addBox(upper, 0.25, 0.12, 0.04, mTail, -0.7, 0.6, -2.33);        // tail lights
+addBox(upper, 0.25, 0.12, 0.04, mTail, 0.7, 0.6, -2.33);
 
 // Boom -> arm -> bucket chain. Positive rotation.x pitches the part downwards.
 const boomPivot = new THREE.Group();
 boomPivot.position.set(0, 0.6, 1.0);
 upper.add(boomPivot);
 addBox(boomPivot, 0.45, 0.5, 3.6, mYellow, 0, 0, 1.8);
+addBox(boomPivot, 0.03, 0.42, 3.2, mDark, -0.24, 0, 1.9);        // side plates
+addBox(boomPivot, 0.03, 0.42, 3.2, mDark, 0.24, 0, 1.9);
+addPart(boomPivot, pinGeo, mSteel, 0, 0, 0);                      // boom pin
 
 const armPivot = new THREE.Group();
 armPivot.position.set(0, 0, 3.6);
 boomPivot.add(armPivot);
 addBox(armPivot, 0.35, 0.4, 3.0, mYellow, 0, 0, 1.5);
+addBox(armPivot, 0.04, 0.3, 2.4, mDark, -0.19, 0, 1.6);          // wear plates
+addBox(armPivot, 0.04, 0.3, 2.4, mDark, 0.19, 0, 1.6);
+addPart(armPivot, pinGeo, mSteel, 0, 0, 0);                       // arm pin
 
 const bucketPivot = new THREE.Group();
 bucketPivot.position.set(0, 0, 3.0);
 armPivot.add(bucketPivot);
-addBox(bucketPivot, 1.0, 0.6, 0.1, mDark, 0, -0.3, -0.05);       // back plate
-addBox(bucketPivot, 0.08, 0.6, 1.0, mDark, -0.46, -0.3, 0.45);   // left side
-addBox(bucketPivot, 0.08, 0.6, 1.0, mDark, 0.46, -0.3, 0.45);    // right side
-addBox(bucketPivot, 1.0, 0.08, 1.0, mDark, 0, -0.6, 0.45);       // floor
-addBox(bucketPivot, 0.9, 0.1, 0.1, mSteel, 0, -0.65, 0.98);      // cutting edge
-const loadMesh = addBox(bucketPivot, 0.9, 0.5, 0.9, mDirt, 0, -0.35, 0.45);
+// Scoop profile: back wall rises behind the pivot, floor slopes down to the lip at the front
+const BUCKET_FLOOR_TILT = 0.19;
+addBox(bucketPivot, 1.0, 0.75, 0.08, mDark, 0, -0.15, -0.25).rotation.x = -0.15;   // back wall
+const floor = addBox(bucketPivot, 1.0, 0.08, 1.17, mDark, 0, -0.61, 0.375);       // floor
+floor.rotation.x = BUCKET_FLOOR_TILT;
+for (const s of [-1, 1]) {                                                         // side walls
+  addBox(bucketPivot, 0.08, 0.6, 1.2, mDark, s * 0.46, -0.3, 0.4).rotation.x = BUCKET_FLOOR_TILT;
+}
+addBox(bucketPivot, 1.0, 0.1, 0.1, mSteel, 0, -0.74, 0.96);                        // cutting lip
+for (const x of [-0.36, -0.18, 0, 0.18, 0.36]) {                                   // teeth on the lip
+  addPart(bucketPivot, toothGeo, mSteel, x, -0.8, 1.08).rotation.x = Math.PI / 2 + 0.35;
+}
+addBox(bucketPivot, 0.04, 0.3, 0.6, mDark, -0.3, 0.1, -0.3);                       // cylinder link plates
+addBox(bucketPivot, 0.04, 0.3, 0.6, mDark, 0.3, 0.1, -0.3);
+addPart(bucketPivot, pinGeo, mSteel, 0, 0, 0);                                     // bucket pin
+const loadMesh = addBox(bucketPivot, 0.9, 0.5, 0.9, mDirt, 0, -0.42, 0.45);
 loadMesh.visible = false;
 
 const tipObj = new THREE.Object3D();
-tipObj.position.set(0, -0.62, 0.98);
+tipObj.position.set(0, -0.86, 1.3);
 bucketPivot.add(tipObj);
+
+// Hydraulic cylinders: barrel plus chrome rod, stretched between two anchors on the rig each frame
+const cylBodyGeo = new THREE.CylinderGeometry(0.07, 0.07, 1, 6);
+const cylRodGeo = new THREE.CylinderGeometry(0.04, 0.04, 1, 6);
+const hydraulics = [];
+const UP = new THREE.Vector3(0, 1, 0);
+const hA = new THREE.Vector3(), hB = new THREE.Vector3(), hDir = new THREE.Vector3();
+const hQuat = new THREE.Quaternion();
+
+function anchor(parent, x, y, z) {
+  const o = new THREE.Object3D();
+  o.position.set(x, y, z);
+  parent.add(o);
+  return o;
+}
+
+function addHydraulic(a, b) {
+  const body = new THREE.Mesh(cylBodyGeo, mDark);
+  const rod = new THREE.Mesh(cylRodGeo, mSteel);
+  body.castShadow = rod.castShadow = true;
+  scene.add(body, rod);
+  hydraulics.push({ a, b, body, rod });
+}
+
+// Barrel covers the first 60% of the length, the rod the remaining 40%
+function updateHydraulics() {
+  for (const { a, b, body, rod } of hydraulics) {
+    a.getWorldPosition(hA);
+    b.getWorldPosition(hB);
+    hDir.subVectors(hB, hA);
+    const len = hDir.length();
+    hDir.divideScalar(len);
+    hQuat.setFromUnitVectors(UP, hDir);
+    body.quaternion.copy(hQuat);
+    rod.quaternion.copy(hQuat);
+    body.position.copy(hA).addScaledVector(hDir, len * 0.3);
+    body.scale.set(1, len * 0.6, 1);
+    rod.position.copy(hA).addScaledVector(hDir, len * 0.8);
+    rod.scale.set(1, len * 0.4, 1);
+  }
+}
+
+for (const s of [-1, 1]) {
+  addHydraulic(anchor(upper, s * 0.55, 1.1, 1.3), anchor(boomPivot, s * 0.32, 0.05, 1.5));       // boom
+  addHydraulic(anchor(boomPivot, s * 0.32, -0.15, 1.4), anchor(armPivot, s * 0.3, -0.15, 0.3));  // arm
+  addHydraulic(anchor(armPivot, s * 0.3, 0.1, 1.6), anchor(bucketPivot, s * 0.3, 0.1, -0.5));    // bucket
+}
 
 // ---------- State ----------
 const state = {
@@ -454,6 +549,7 @@ function update(dt) {
   machine.position.set(state.px, (frontH + backH + leftH + rightH) / 4, state.pz);
   machine.rotation.set(pitch, h, roll);
   machine.updateMatrixWorld(true);
+  updateHydraulics();
 
   // Digging / dumping at the bucket tip
   tipObj.getWorldPosition(tipW);

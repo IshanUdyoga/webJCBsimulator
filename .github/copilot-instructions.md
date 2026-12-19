@@ -30,6 +30,7 @@ A browser-based, low-poly JCB excavator simulator. The player drives the machine
 - The rig chain is `upper` (swings on Y) → `boomPivot` → `armPivot` → `bucketPivot` → `tipObj`. Positive `rotation.x` pitches a part downwards.
 - Joint angles are stored in `state.boom`, `state.arm`, `state.bucket` and must stay within `LIMITS`. Clamp every change to those limits.
 - Get the digging point from `tipObj` (world position into a pre-allocated vector) rather than recalculating the kinematics by hand.
+- Hydraulic cylinders are added to `scene` with `addHydraulic(anchorA, anchorB)`, where anchors are rig-local `Object3D`s. `updateHydraulics()` must run right after `machine.updateMatrixWorld(true)` each frame so the cylinders stay attached to the joints.
 
 ## Terrain and simulation
 - Terrain is a height grid (`H`, with the untouched copy in `baseH`) mirrored into a `PlaneGeometry`. Modify `H` only through `dig()`, `dump()`, or similar helpers that conserve volume.
@@ -58,6 +59,9 @@ A browser-based, low-poly JCB excavator simulator. The player drives the machine
   2. Open `http://localhost:8000` and check the browser console for errors.
   3. Exercise the changed controls, the HUD values, digging, dumping, and mission completion as relevant.
 - If you add a test or lint setup, keep it minimal and document the command here.
+
+## Shell and tooling
+- Some PowerShell commands are blocked by the ESET firewall. If a command is blocked, use a different method to achieve the same result (for example, the built-in file, search, and edit tools instead of shell commands, or an alternative command or script).
 
 ## Documentation
 - Keep changes surgical. Do not reformat unrelated code.
