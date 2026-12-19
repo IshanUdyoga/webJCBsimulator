@@ -16,7 +16,8 @@ const SWING_RATE = 0.6;
 const BOOM_RATE = 0.7;
 const ARM_RATE = 0.9;
 const BUCKET_RATE = 1.2;
-const LIMITS = { boom: [-0.9, 0.7], arm: [-2.2, 1.9], bucket: [-2.2, 1.0] };
+const TILT_RATE = 0.8;      // rad/s
+const LIMITS = { boom: [-0.9, 0.7], arm: [-2.2, 1.9], bucket: [-2.2, 1.0], tilt: [-0.7, 0.7] };
 const MACHINE_RADIUS = 2.6;
 const ZONE = { x: 30, z: -25, size: 9 };
 const TARGET_VOLUME = 30;
@@ -170,7 +171,7 @@ function addTree(x, z, s) {
   trunk.castShadow = leaves.castShadow = true;
   g.add(trunk, leaves);
   scene.add(g);
-  obstacles.push({ x, z, r: 1.0 * s });
+  obstacles.push({ x, z, r: 1.0 * s, s, g });
 }
 
 function addRock(x, z, s) {
@@ -203,6 +204,21 @@ for (let n = 0; n < 45; n++) {
   if (p) addRock(p.x, p.z, 0.6 + rand() * 1.4);
 }
 
+// Decorative low-poly bushes: not added to obstacles, so the machine drives through them
+const bushGeo = new THREE.IcosahedronGeometry(0.6, 0);
+const bushMats = [0x3f8f3a, 0x4f9d3f, 0x2e7332].map(c => new THREE.MeshStandardMaterial({ color: c, flatShading: true }));
+for (let n = 0; n < 120; n++) {
+  const p = randomFreeSpot(0.5);
+  if (!p) continue;
+  const b = new THREE.Mesh(bushGeo, bushMats[Math.floor(rand() * bushMats.length)]);
+  const s = 0.7 + rand() * 0.8;
+  b.scale.set(s, s * 0.7, s);
+  b.position.set(p.x, terrainH(p.x, p.z) + 0.3 * s, p.z);
+  b.rotation.y = rand() * Math.PI * 2;
+  b.castShadow = b.receiveShadow = true;
+  scene.add(b);
+}
+
 // Dump zone marker
 const zoneMesh = new THREE.Mesh(
   new THREE.PlaneGeometry(ZONE.size, ZONE.size),
@@ -228,6 +244,24 @@ const mRubber = new THREE.MeshStandardMaterial({ color: 0x161616, roughness: 0.9
 const mSteel = new THREE.MeshStandardMaterial({ color: 0x8a939c, roughness: 0.4, metalness: 0.5, flatShading: true });
 const mGlass = new THREE.MeshStandardMaterial({ color: 0x9ad8ff, transparent: true, opacity: 0.5, roughness: 0.1, metalness: 0.2 });
 const mDirt = new THREE.MeshStandardMaterial({ color: 0x7a4f2a, roughness: 1, flatShading: true });
+const mBucket = new THREE.MeshStandardMaterial({ color: 0x4b4f56, roughness: 0.6, flatShading: true });
+
+// Black "JCB" lettering on yellow for side decals
+function logoTexture() {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 64;
+  const g = c.getContext('2d');
+  g.fillStyle = '#ffc20e';
+  g.fillRect(0, 0, 128, 64);
+  g.fillStyle = '#111';
+  g.font = 'bold 44px Arial';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText('JCB', 64, 34);
+  return new THREE.CanvasTexture(c);
+}
+const logoMat = new THREE.MeshBasicMaterial({ map: logoTexture() });
 
 function addBox(parent, w, h, d, mat, x, y, z) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
@@ -242,7 +276,7 @@ const mTail = new THREE.MeshBasicMaterial({ color: 0xff2a1a });
 const mBeacon = new THREE.MeshBasicMaterial({ color: 0xff9a00 });
 const pinGeo = new THREE.CylinderGeometry(0.06, 0.06, 0.8, 6).rotateZ(Math.PI / 2);
 const toothGeo = new THREE.ConeGeometry(0.07, 0.25, 4);
-const exhaustGeo = new THREE.CylinderGeometry(0.07, 0.07, 1.1, 6);
+const exhaustGeo = new THREE.CylinderGeometry(0.07, 0.07, 1.4, 6);
 const beaconGeo = new THREE.CylinderGeometry(0.1, 0.1, 0.15, 6);
 
 function addPart(parent, geo, mat, x, y, z) {
@@ -265,40 +299,59 @@ const rollerGeo = new THREE.CylinderGeometry(0.2, 0.2, 0.08, 8).rotateZ(Math.PI 
 const slewGeo = new THREE.CylinderGeometry(1.05, 1.05, 0.14, 12);
 addPart(machine, slewGeo, mDark, 0, 0.78, 0);                    // slew ring
 for (const s of [-1, 1]) {
-  addBox(machine, 0.7, 0.75, 4.6, mRubber, s * 1.15, 0.375, 0);  // track
-  addBox(machine, 0.95, 0.1, 4.0, mDark, s * 1.17, 0.82, 0);     // track fender
-  addPart(machine, idlerGeo, mSteel, s * 1.15, 0.38, 2.3);       // front idler
-  addPart(machine, sprocketGeo, mDark, s * 1.15, 0.38, -2.3);    // rear sprocket
-  for (const z of [-1.5, -0.5, 0.5, 1.5]) {
-    addPart(machine, rollerGeo, mDark, s * 1.55, 0.4, z);        // side rollers
+  addBox(machine, 0.75, 0.7, 4.8, mRubber, s * 1.2, 0.35, 0);    // track belt
+  addBox(machine, 0.95, 0.08, 4.3, mYellow, s * 1.2, 0.9, 0);    // track fender
+  addBox(machine, 0.12, 0.3, 4.4, mDark, s * 1.6, 0.5, 0);       // track frame
+  for (let z = -2.1; z <= 2.1; z += 0.525) {
+    addBox(machine, 0.06, 0.5, 0.22, mDark, s * 1.63, 0.35, z);  // track grousers
   }
+  addPart(machine, idlerGeo, mSteel, s * 1.2, 0.4, 2.35);        // front idler
+  addPart(machine, sprocketGeo, mDark, s * 1.2, 0.4, -2.35);     // rear sprocket
+  addPart(machine, rollerGeo, mDark, s * 1.2, 0.2, 0);           // track roller
 }
 
 // Upper body (swings around Y)
 const upper = new THREE.Group();
 upper.position.set(0, 0.85, 0);
 machine.add(upper);
-addBox(upper, 2.2, 0.9, 2.6, mYellow, 0, 0.45, -0.3);            // house
-addBox(upper, 2.3, 0.9, 0.9, mDark, 0, 0.5, -1.85);              // counterweight
-addBox(upper, 1.4, 1.3, 1.4, mYellow, -0.5, 1.55, 0.2);          // cab
-addBox(upper, 1.5, 0.12, 1.5, mDark, -0.5, 2.25, 0.2);           // cab roof
-addBox(upper, 1.2, 0.8, 0.05, mGlass, -0.5, 1.6, 0.91);          // front window
-addBox(upper, 0.05, 0.8, 1.1, mGlass, -1.22, 1.6, 0.2);          // side window
-addBox(upper, 1.1, 0.8, 1.6, mYellow, 0.5, 1.3, -0.6);           // engine hood
-addBox(upper, 0.8, 0.6, 0.6, mDark, 0, 0.6, 0.7);                // boom mount
-for (const z of [-1.2, -1.0, -0.8]) addBox(upper, 0.9, 0.04, 0.08, mDark, 0.5, 1.73, z); // hood louvres
-addBox(upper, 0.04, 0.6, 1.0, mDark, 1.08, 1.3, -0.6);           // side grille
-addPart(upper, exhaustGeo, mDark, 0.85, 2.25, -1.3);             // exhaust stack
-addBox(upper, 0.12, 0.45, 1.4, mDark, 1.16, 0.42, -0.5);         // fuel tank
-for (const [px, pz] of [[-1.15, 0.85], [0.15, 0.85], [-1.15, -0.45], [0.15, -0.45]]) {
-  addBox(upper, 0.1, 1.3, 0.1, mDark, px, 1.55, pz);             // cab pillars
+// Slewing house: deck plate, left engine bay with railings, right-side cab, rear counterweight
+addBox(upper, 2.0, 0.5, 2.8, mYellow, 0, 0.5, -0.4);             // deck plate
+addBox(upper, 2.2, 1.0, 0.9, mDark, 0, 0.75, -1.95);             // counterweight
+addBox(upper, 1.1, 0.9, 2.0, mYellow, -0.45, 1.0, -0.8);         // engine bay
+for (const z of [-1.2, -1.0, -0.8]) addBox(upper, 0.9, 0.04, 0.08, mDark, -0.45, 1.47, z); // hood louvres
+addBox(upper, 0.04, 0.6, 1.0, mDark, -1.01, 1.0, -0.8);          // engine side grille
+addPart(upper, exhaustGeo, mDark, -0.85, 2.0, -1.3);             // exhaust stack
+for (const [x, z] of [[-1.0, -1.8], [0.1, -1.8], [-1.0, 0.2], [0.1, 0.2]]) {
+  addBox(upper, 0.05, 0.4, 0.05, mDark, x, 1.65, z);             // railing posts
 }
-addBox(upper, 0.22, 0.12, 0.06, mLight, -0.95, 2.05, 0.95);      // headlights
-addBox(upper, 0.22, 0.12, 0.06, mLight, -0.05, 2.05, 0.95);
-addPart(upper, beaconGeo, mBeacon, -0.5, 2.4, 0.2);              // roof beacon
-addBox(upper, 0.06, 0.35, 0.2, mDark, -1.28, 1.9, 0.6);          // mirror
-addBox(upper, 0.25, 0.12, 0.04, mTail, -0.7, 0.6, -2.33);        // tail lights
-addBox(upper, 0.25, 0.12, 0.04, mTail, 0.7, 0.6, -2.33);
+addBox(upper, 1.15, 0.05, 0.05, mDark, -0.45, 1.85, -1.8);       // railings
+addBox(upper, 1.15, 0.05, 0.05, mDark, -0.45, 1.85, 0.2);
+addBox(upper, 0.05, 0.05, 2.0, mDark, -1.0, 1.85, -0.8);
+addBox(upper, 0.05, 0.05, 2.0, mDark, 0.1, 1.85, -0.8);
+
+addBox(upper, 1.2, 1.4, 1.4, mYellow, 0.55, 1.5, 0.3);           // cab body
+addBox(upper, 1.35, 0.1, 1.55, mDark, 0.55, 2.25, 0.3);          // cab roof
+addBox(upper, 1.0, 0.9, 0.04, mGlass, 0.55, 1.65, 1.02);         // front windscreen
+addBox(upper, 0.04, 0.9, 1.1, mGlass, 1.17, 1.65, 0.3);          // right side window
+addBox(upper, 1.0, 0.8, 0.04, mGlass, 0.55, 1.6, -0.42);         // rear window
+for (const [x, z] of [[0.0, 1.0], [1.1, 1.0], [0.0, -0.4], [1.1, -0.4]]) {
+  addBox(upper, 0.08, 1.4, 0.08, mDark, x, 1.5, z);              // cab pillars
+}
+addBox(upper, 0.2, 0.12, 0.06, mLight, 0.2, 1.95, 1.05);         // headlights
+addBox(upper, 0.2, 0.12, 0.06, mLight, 0.9, 1.95, 1.05);
+addPart(upper, beaconGeo, mBeacon, 0.55, 2.36, 0.3);             // roof beacon
+addBox(upper, 0.06, 0.35, 0.2, mDark, 1.25, 1.9, 0.9);           // mirror
+addBox(upper, 0.8, 0.5, 0.5, mDark, -0.2, 0.5, 1.25);            // boom mount
+addBox(upper, 0.25, 0.12, 0.04, mTail, -0.6, 0.6, -2.42);        // tail lights
+addBox(upper, 0.25, 0.12, 0.04, mTail, 0.6, 0.6, -2.42);
+
+// JCB decals: black lettering on yellow, on both counterweight sides
+for (const s of [-1, 1]) {
+  const decal = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.4), logoMat);
+  decal.position.set(s * 1.111, 0.75, -1.95);
+  decal.rotation.y = s * Math.PI / 2;
+  upper.add(decal);
+}
 
 // Boom -> arm -> bucket chain. Positive rotation.x pitches the part downwards.
 const boomPivot = new THREE.Group();
@@ -317,29 +370,69 @@ addBox(armPivot, 0.04, 0.3, 2.4, mDark, -0.19, 0, 1.6);          // wear plates
 addBox(armPivot, 0.04, 0.3, 2.4, mDark, 0.19, 0, 1.6);
 addPart(armPivot, pinGeo, mSteel, 0, 0, 0);                       // arm pin
 
+const tiltPivot = new THREE.Group();
+tiltPivot.position.set(0, 0, 3.0);
+armPivot.add(tiltPivot);
 const bucketPivot = new THREE.Group();
-bucketPivot.position.set(0, 0, 3.0);
-armPivot.add(bucketPivot);
-// Scoop profile: back wall rises behind the pivot, floor slopes down to the lip at the front
-const BUCKET_FLOOR_TILT = 0.19;
-addBox(bucketPivot, 1.0, 0.75, 0.08, mDark, 0, -0.15, -0.25).rotation.x = -0.15;   // back wall
-const floor = addBox(bucketPivot, 1.0, 0.08, 1.17, mDark, 0, -0.61, 0.375);       // floor
-floor.rotation.x = BUCKET_FLOOR_TILT;
-for (const s of [-1, 1]) {                                                         // side walls
-  addBox(bucketPivot, 0.08, 0.6, 1.2, mDark, s * 0.46, -0.3, 0.4).rotation.x = BUCKET_FLOOR_TILT;
+tiltPivot.add(bucketPivot);
+addPart(tiltPivot, new THREE.CylinderGeometry(0.28, 0.28, 0.3, 6).rotateX(Math.PI / 2), mDark, 0, 0, 0);  // tilt rotator housing, axis along the arm
+// Backhoe bucket, side profile (x = forward along the arm, y = up). Like a real JCB backhoe bucket the big rounded
+// back faces AWAY from the machine (forward, +z) and the cutting edge + teeth point back toward the cab (-z),
+// so the cavity opens towards the machine and curling (Y) pulls the teeth in and up. The profile is extruded across
+// the bucket width, then closed off with flat side plates.
+const bucketProfile = new THREE.Shape([
+  new THREE.Vector2(0.0, 0.05),     // heel top (outer)
+  new THREE.Vector2(0.22, -0.02),   // rounded back, shoulder
+  new THREE.Vector2(0.36, -0.2),    // rounded back, upper
+  new THREE.Vector2(0.4, -0.4),     // rounded back, middle
+  new THREE.Vector2(0.34, -0.6),    // rounded back, lower
+  new THREE.Vector2(0.2, -0.76),    // rear floor corner
+  new THREE.Vector2(-0.1, -0.88),   // floor underside
+  new THREE.Vector2(-0.5, -0.92),   // floor underside, towards the cab
+  new THREE.Vector2(-0.85, -0.95),  // cutting edge tip
+  new THREE.Vector2(-0.72, -0.8),   // lip underside
+  new THREE.Vector2(-0.66, -0.62),  // lip top, opening edge
+  new THREE.Vector2(-0.42, -0.74),  // inner floor, front
+  new THREE.Vector2(-0.1, -0.7),    // inner floor
+  new THREE.Vector2(0.12, -0.58),   // inner floor, rear
+  new THREE.Vector2(0.2, -0.35),    // inner back wall
+  new THREE.Vector2(0.14, -0.1),    // inner back wall, upper
+  new THREE.Vector2(0.04, 0.0),     // inner heel
+]);
+const bucketGeo = new THREE.ExtrudeGeometry(bucketProfile, { depth: 1.0, bevelEnabled: false })
+  .translate(0, 0, -0.5)
+  .rotateY(-Math.PI / 2);
+addPart(bucketPivot, bucketGeo, mBucket, 0, 0, 0);
+// Flat side plates closing the cup, with mounting ears up at the pivot / link pin
+const plateShape = new THREE.Shape([
+  new THREE.Vector2(0.0, 0.05),
+  new THREE.Vector2(0.22, -0.02),
+  new THREE.Vector2(0.36, -0.2),
+  new THREE.Vector2(0.4, -0.4),
+  new THREE.Vector2(0.34, -0.6),
+  new THREE.Vector2(0.2, -0.76),
+  new THREE.Vector2(-0.1, -0.88),
+  new THREE.Vector2(-0.5, -0.92),
+  new THREE.Vector2(-0.85, -0.95),  // cutting edge tip
+  new THREE.Vector2(-0.6, -0.15),   // mouth line, up to the ear
+  new THREE.Vector2(-0.55, 0.18),   // link ear
+  new THREE.Vector2(-0.1, 0.18),
+]);
+const plateGeo = new THREE.ExtrudeGeometry(plateShape, { depth: 0.05, bevelEnabled: false })
+  .translate(0, 0, -0.025)
+  .rotateY(-Math.PI / 2);
+for (const sx of [-0.5, 0.5]) addPart(bucketPivot, plateGeo, mBucket, sx, 0, 0);
+for (const x of [-0.4, -0.2, 0, 0.2, 0.4]) {                                       // teeth on the cutting edge, pointing at the cab
+  addPart(bucketPivot, toothGeo, mSteel, x, -0.88, -0.76).rotation.x = -(Math.PI / 2 + 0.35);
 }
-addBox(bucketPivot, 1.0, 0.1, 0.1, mSteel, 0, -0.74, 0.96);                        // cutting lip
-for (const x of [-0.36, -0.18, 0, 0.18, 0.36]) {                                   // teeth on the lip
-  addPart(bucketPivot, toothGeo, mSteel, x, -0.8, 1.08).rotation.x = Math.PI / 2 + 0.35;
-}
-addBox(bucketPivot, 0.04, 0.3, 0.6, mDark, -0.3, 0.1, -0.3);                       // cylinder link plates
-addBox(bucketPivot, 0.04, 0.3, 0.6, mDark, 0.3, 0.1, -0.3);
+addBox(bucketPivot, 0.04, 0.3, 0.5, mDark, -0.3, 0.1, -0.5);                       // cylinder link plates
+addBox(bucketPivot, 0.04, 0.3, 0.5, mDark, 0.3, 0.1, -0.5);
 addPart(bucketPivot, pinGeo, mSteel, 0, 0, 0);                                     // bucket pin
-const loadMesh = addBox(bucketPivot, 0.9, 0.5, 0.9, mDirt, 0, -0.42, 0.45);
+const loadMesh = addBox(bucketPivot, 0.9, 0.3, 0.6, mDirt, 0, -0.5, -0.2);      // soil sits inside the cup
 loadMesh.visible = false;
 
 const tipObj = new THREE.Object3D();
-tipObj.position.set(0, -0.86, 1.3);
+tipObj.position.set(0, -0.95, -0.9);
 bucketPivot.add(tipObj);
 
 // Hydraulic cylinders: barrel plus chrome rod, stretched between two anchors on the rig each frame
@@ -387,16 +480,18 @@ for (const s of [-1, 1]) {
   addHydraulic(anchor(upper, s * 0.55, 1.1, 1.3), anchor(boomPivot, s * 0.32, 0.05, 1.5));       // boom
   addHydraulic(anchor(boomPivot, s * 0.32, -0.15, 1.4), anchor(armPivot, s * 0.3, -0.15, 0.3));  // arm
   addHydraulic(anchor(armPivot, s * 0.3, 0.1, 1.6), anchor(bucketPivot, s * 0.3, 0.1, -0.5));    // bucket
+  addHydraulic(anchor(armPivot, s * 0.3, 0.1, 2.3), anchor(tiltPivot, s * 0.28, 0.18, 0));       // tilt rotator
 }
 
 // ---------- State ----------
 const state = {
   px: 0, pz: 0, heading: 0,
-  boom: -0.2, arm: 0.6, bucket: 0.0,
+  boom: -0.2, arm: 0.6, bucket: -0.3, tilt: 0,
   load: 0, delivered: 0,
 };
 boomPivot.rotation.x = state.boom;
 armPivot.rotation.x = state.arm;
+tiltPivot.rotation.z = state.tilt;
 bucketPivot.rotation.x = state.bucket;
 
 const keys = {};
@@ -502,6 +597,134 @@ function dump(tip, dt) {
   statusText = 'Dumping';
 }
 
+// ---------- Tree felling and debris ----------
+const GRAVITY = 9.8;
+const TREE_HEIGHT = 4.4;      // base to crown tip, in unscaled tree units
+const DEBRIS_LIFE = 25;       // seconds before fallen pieces are removed
+const logGeo = new THREE.CylinderGeometry(0.22, 0.26, 1, 5);
+const fallingTrees = [];
+const debris = [];
+const fallAxis = new THREE.Vector3();
+const spinQ = new THREE.Quaternion();
+const probeP = new THREE.Vector3(), probeV = new THREE.Vector3();
+const treeProbes = [boomPivot, armPivot, tiltPivot, bucketPivot, tipObj];
+const cabProbes = [new THREE.Vector3(0.55, 1.8, 1.1), new THREE.Vector3(0, 1.8, -2.0)];  // cab front, counterweight
+
+// Starts a standing tree falling away from the point (fromX, fromZ)
+function fellTree(o, fromX, fromZ) {
+  obstacles.splice(obstacles.indexOf(o), 1);
+  const dx = o.x - fromX, dz = o.z - fromZ;
+  const len = Math.hypot(dx, dz);
+  const dirX = len > 1e-3 ? dx / len : 0, dirZ = len > 1e-3 ? dz / len : 1;
+  fallingTrees.push({ o, dirX, dirZ, theta: 0.05, omega: 1 + rand() * 0.4 });
+  flash('Tree felled!');
+}
+
+// Returns the standing tree whose trunk or crown contains point p
+function treeContaining(p) {
+  for (const o of obstacles) {
+    if (!o.g) continue;
+    const h = (p.y - o.g.position.y) / o.s;
+    if (h < 0 || h > TREE_HEIGHT) continue;
+    const d = Math.hypot(p.x - o.x, p.z - o.z) / o.s;
+    const radius = h < 1.4 ? 0.35 : 1.2 * (1 - (h - 1.4) / 3);
+    if (d < radius + 0.1) return o;
+  }
+  return null;
+}
+
+function checkToolHits() {
+  for (const obj of treeProbes) {
+    obj.getWorldPosition(probeP);
+    const o = treeContaining(probeP);
+    if (o) return fellTree(o, probeP.x, probeP.z);
+  }
+  for (const v of cabProbes) {
+    probeP.copy(upper.localToWorld(probeV.copy(v)));
+    const o = treeContaining(probeP);
+    if (o) return fellTree(o, probeP.x, probeP.z);
+  }
+}
+
+// Each falling tree is a uniform rod pivoting at its base: alpha = 3g/(2L) * sin(theta)
+function updateFallingTrees(dt) {
+  for (let i = fallingTrees.length - 1; i >= 0; i--) {
+    const f = fallingTrees[i];
+    f.omega += (1.5 * GRAVITY / (TREE_HEIGHT * f.o.s)) * Math.sin(f.theta) * dt;
+    f.theta += f.omega * dt;
+    if (f.theta >= Math.PI / 2) {
+      breakTree(f);
+      fallingTrees.splice(i, 1);
+    } else {
+      fallAxis.set(f.dirZ, 0, -f.dirX);
+      f.o.g.quaternion.setFromAxisAngle(fallAxis, f.theta);
+    }
+  }
+}
+
+// On ground impact the trunk snaps into two logs and the crown separates
+function breakTree(f) {
+  const { o, dirX, dirZ } = f;
+  const s = o.s;
+  const fallDir = new THREE.Vector3(dirX, 0, dirZ);
+  const rot = new THREE.Quaternion().setFromUnitVectors(UP, fallDir);
+  const launch = (speed, lift) => new THREE.Vector3(dirX * speed, lift, dirZ * speed);
+  scene.remove(o.g);
+
+  for (const dist of [0.4, 1.2]) {
+    const log = new THREE.Mesh(logGeo, trunkMat);
+    log.scale.set(s * 0.9, 0.8 * s, s * 0.9);
+    log.quaternion.copy(rot);
+    log.castShadow = true;
+    const pos = new THREE.Vector3(o.x, o.g.position.y + 0.25 * s, o.z).addScaledVector(fallDir, dist * s);
+    spawnDebris(log, pos, launch(0.6 + rand() * 0.6, 1 + rand()), 0.25 * s);
+  }
+
+  const crown = new THREE.Mesh(leafGeo, leafMat);
+  crown.scale.setScalar(s);
+  crown.quaternion.copy(rot);
+  crown.castShadow = true;
+  const crownPos = new THREE.Vector3(o.x, o.g.position.y + 0.6 * s, o.z).addScaledVector(fallDir, 2.9 * s);
+  spawnDebris(crown, crownPos, launch(1.5, 2), 0.6 * s);
+}
+
+function spawnDebris(mesh, pos, vel, rad) {
+  mesh.position.copy(pos);
+  scene.add(mesh);
+  const w = new THREE.Vector3(rand() - 0.5, rand() - 0.5, rand() - 0.5).multiplyScalar(4);
+  debris.push({ mesh, v: vel, w, rad, age: 0 });
+}
+
+function updateDebris(dt) {
+  const friction = Math.exp(-3 * dt);
+  for (let i = debris.length - 1; i >= 0; i--) {
+    const d = debris[i];
+    const p = d.mesh.position;
+    d.age += dt;
+    if (d.age > DEBRIS_LIFE) {
+      scene.remove(d.mesh);
+      debris.splice(i, 1);
+      continue;
+    }
+    d.v.y -= GRAVITY * dt;
+    p.addScaledVector(d.v, dt);
+    const ground = terrainH(p.x, p.z) + d.rad;
+    if (p.y < ground) {
+      p.y = ground;
+      d.v.y = -d.v.y * 0.35;
+      if (d.v.y < 0.3) d.v.y = 0;
+      d.v.x *= friction;
+      d.v.z *= friction;
+      d.w.multiplyScalar(friction);
+    }
+    const wl = d.w.length();
+    if (wl > 1e-3) {
+      spinQ.setFromAxisAngle(probeP.copy(d.w).divideScalar(wl), wl * dt);
+      d.mesh.quaternion.premultiply(spinQ);
+    }
+  }
+}
+
 // ---------- Update ----------
 const tipW = new THREE.Vector3();
 const camDesired = new THREE.Vector3();
@@ -523,7 +746,12 @@ function update(dt) {
   const dirX = Math.sin(state.heading), dirZ = Math.cos(state.heading);
   const nx = clamp(state.px + dirX * speed * dt, -WORLD / 2 + 8, WORLD / 2 - 8);
   const nz = clamp(state.pz + dirZ * speed * dt, -WORLD / 2 + 8, WORLD / 2 - 8);
-  if (!blockedAt(nx, nz)) { state.px = nx; state.pz = nz; }
+  if (!blockedAt(nx, nz)) {
+    state.px = nx; state.pz = nz;
+  } else {
+    const tree = obstacles.find(o => o.g && Math.hypot(o.x - nx, o.z - nz) < o.r + MACHINE_RADIUS);
+    if (tree) fellTree(tree, state.px, state.pz);
+  }
   speedNow = speed;
   if (fwd || turn) statusText = 'Driving';
 
@@ -534,8 +762,10 @@ function update(dt) {
   state.boom = clamp(state.boom + (k('KeyF') - k('KeyR')) * BOOM_RATE * dt, ...LIMITS.boom);
   state.arm = clamp(state.arm + (k('KeyG') - k('KeyT')) * ARM_RATE * dt, ...LIMITS.arm);
   state.bucket = clamp(state.bucket + (k('KeyY') - k('KeyH')) * BUCKET_RATE * dt, ...LIMITS.bucket);
+  state.tilt = clamp(state.tilt + (k('KeyJ') - k('KeyU')) * TILT_RATE * dt, ...LIMITS.tilt);
   boomPivot.rotation.x = state.boom;
   armPivot.rotation.x = state.arm;
+  tiltPivot.rotation.z = state.tilt;
   bucketPivot.rotation.x = state.bucket;
 
   // Place chassis on the terrain and align it to the slope
@@ -558,6 +788,9 @@ function update(dt) {
   } else if (tipW.y < terrainH(tipW.x, tipW.z) - 0.05 && state.load < MAX_LOAD) {
     dig(tipW, dt);
   }
+  checkToolHits();
+  updateFallingTrees(dt);
+  updateDebris(dt);
   if (terrainDirty) {
     syncTerrain();
     terrainDirty = false;
@@ -567,7 +800,7 @@ function update(dt) {
 
   // Engine sound follows activity
   if (audioCtx) {
-    const activity = clamp((Math.abs(fwd) + Math.abs(turn) + Math.abs(k('KeyQ') - k('KeyE')) + Math.abs(k('KeyR') - k('KeyF')) + Math.abs(k('KeyT') - k('KeyG')) + Math.abs(k('KeyY') - k('KeyH'))) / 2, 0, 1);
+    const activity = clamp((Math.abs(fwd) + Math.abs(turn) + Math.abs(k('KeyQ') - k('KeyE')) + Math.abs(k('KeyR') - k('KeyF')) + Math.abs(k('KeyT') - k('KeyG')) + Math.abs(k('KeyY') - k('KeyH')) + Math.abs(k('KeyJ') - k('KeyU'))) / 2, 0, 1);
     engineOsc.frequency.setTargetAtTime(35 + 30 * activity, audioCtx.currentTime, 0.1);
     engineGain.gain.setTargetAtTime(0.03 + 0.03 * activity, audioCtx.currentTime, 0.1);
   }
@@ -576,8 +809,8 @@ function update(dt) {
   upper.updateMatrixWorld(true);
   const follow = 1 - Math.exp(-6 * dt);
   if (camCtl.cabView) {
-    camDesired.copy(upper.localToWorld(localV.set(-0.5, 1.9, 0.5)));
-    camLook.copy(upper.localToWorld(localV.set(-0.5, 1.5, 12)));
+    camDesired.copy(upper.localToWorld(localV.set(0.55, 1.9, 0.5)));
+    camLook.copy(upper.localToWorld(localV.set(0.55, 1.5, 12)));
     camera.position.copy(camDesired);
   } else {
     const target = new THREE.Vector3(state.px, machine.position.y + 2.2, state.pz);

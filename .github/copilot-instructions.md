@@ -27,8 +27,8 @@ A browser-based, low-poly JCB excavator simulator. The player drives the machine
 
 ## Machine and rig conventions
 - The machine is a `THREE.Group` with `rotation.order = 'YXZ'`. Local `+Z` is the front of the machine.
-- The rig chain is `upper` (swings on Y) → `boomPivot` → `armPivot` → `bucketPivot` → `tipObj`. Positive `rotation.x` pitches a part downwards.
-- Joint angles are stored in `state.boom`, `state.arm`, `state.bucket` and must stay within `LIMITS`. Clamp every change to those limits.
+- The rig chain is `upper` (swings on Y) → `boomPivot` → `armPivot` → `tiltPivot` (rotates on Z) → `bucketPivot` → `tipObj`. Positive `rotation.x` pitches a part downwards.
+- Joint angles are stored in `state.boom`, `state.arm`, `state.bucket`, `state.tilt` and must stay within `LIMITS`. Clamp every change to those limits.
 - Get the digging point from `tipObj` (world position into a pre-allocated vector) rather than recalculating the kinematics by hand.
 - Hydraulic cylinders are added to `scene` with `addHydraulic(anchorA, anchorB)`, where anchors are rig-local `Object3D`s. `updateHydraulics()` must run right after `machine.updateMatrixWorld(true)` each frame so the cylinders stay attached to the joints.
 
@@ -38,6 +38,8 @@ A browser-based, low-poly JCB excavator simulator. The player drives the machine
 - Use `forEachCellNear` for brush-style edits and `terrainH(x, z)` for sampling the height at a point.
 - Keep volume bookkeeping consistent: `state.load` must stay ≤ `MAX_LOAD`, and material removed from the ground must equal material added to the bucket (and the reverse on dump).
 - Obstacle collision uses the `obstacles` array with `blockedAt(x, z)`. Register new solid props there.
+- Trees are obstacles with `g` (group) and `s` (scale). Felling must go through `fellTree()`, which removes the tree from `obstacles` before it starts falling. Falling trees are simulated in `updateFallingTrees()` and then split into logs and a crown by `breakTree()`. Debris is simulated in `updateDebris()` and is not an obstacle.
+- Bushes are decoration only. Do not add them to `obstacles`, so the machine drives through them.
 
 ## HUD, controls, and UI text
 - HUD element IDs (`hudStatus`, `hudSpeed`, `hudBucket`, `hudDelivered`, `msg`, `start`) are looked up in `main.js`. Keep the IDs in `index.html` and `main.js` in sync when renaming either side.
