@@ -29,6 +29,8 @@ const CAB_STROKE = 0.06;    // max cab travel on its mounts (m)
 const CAB_ANGLE_MAX = 0.06; // max cab lean (rad)
 const CAB_ROLL_LEAN = 0.05; // cab lean per unit swing acceleration (rad per rad/s²)
 const CAB_PITCH_LEAN = 0.002; // cab nod per unit drive acceleration (rad per m/s²)
+const CAB_TURN_LEAN = 0.03;  // cab lean per unit sideways acceleration when steering (rad per m/s²)
+const CAB_YAW_LEAN = 0.003;  // cab twist per unit steering acceleration (rad per rad/s²)
 const ENGINE_HZ = 13;       // engine vibration frequency
 const ENGINE_SHAKE = 0.015; // max cab engine shake (m)
 const ATTACH_PITCH_LEAN = 0.004; // cab nod per unit boom/arm acceleration (rad per rad/s²)
@@ -506,9 +508,9 @@ const state = {
   boom: -0.2, arm: 0.6, bucket: -0.3, tilt: 0,
   load: 0, delivered: 0,
   swingVel: 0, time: 0,
-  cab: { y: 0, vy: 0, roll: 0, vRoll: 0, pitch: 0, vPitch: 0 },
+  cab: { y: 0, vy: 0, roll: 0, vRoll: 0, pitch: 0, vPitch: 0, yaw: 0, vYaw: 0 },
   // Filtered chassis motion that drives the cab
-  base: { y: 0, vy: 0, ay: 0, speed: 0, ax: 0 },
+  base: { y: 0, vy: 0, ay: 0, speed: 0, ax: 0, turnRate: 0, turnAcc: 0, lat: 0 },
   // Attachment joints: position, velocity and smoothed acceleration, used for cab reaction forces
   joints: {
     boom: { pos: -0.2, vel: 0, acc: 0 }, arm: { pos: 0.6, vel: 0, acc: 0 },
@@ -774,7 +776,7 @@ function updateJointAccel(dt) {
 }
 
 // Cab on spring-damper mounts: chassis shocks, swing and drive accelerations, attachment reaction and digging jolts move it
-function updateCab(dt, swingAcc, longAcc, baseAy, moving) {
+function updateCab(dt, swingAcc, longAcc, baseAy, moving, latAcc, turnAcc) {
   const c = state.cab, J = state.joints;
   const w = 2 * Math.PI * CAB_HZ;
   const w2 = w * w, damp = 2 * CAB_DAMPING * w;
@@ -786,9 +788,13 @@ function updateCab(dt, swingAcc, longAcc, baseAy, moving) {
     c.vy = 0;
   }
 
-  const rollTarget = clamp(swingAcc * CAB_ROLL_LEAN + J.tilt.acc * ATTACH_ROLL_LEAN, -CAB_ANGLE_MAX, CAB_ANGLE_MAX);
+  const rollTarget = clamp(swingAcc * CAB_ROLL_LEAN + latAcc * CAB_TURN_LEAN + J.tilt.acc * ATTACH_ROLL_LEAN, -CAB_ANGLE_MAX, CAB_ANGLE_MAX);
   c.vRoll += (w2 * (rollTarget - c.roll) - damp * c.vRoll) * dt;
   c.roll += c.vRoll * dt;
+
+  const yawTarget = clamp(turnAcc * CAB_YAW_LEAN, -CAB_ANGLE_MAX, CAB_ANGLE_MAX);
+  c.vYaw += (w2 * (yawTarget - c.yaw) - damp * c.vYaw) * dt;
+  c.yaw += c.vYaw * dt;
 
   const pitchTarget = clamp(-longAcc * CAB_PITCH_LEAN + (J.boom.acc + J.arm.acc) * ATTACH_PITCH_LEAN, -CAB_ANGLE_MAX, CAB_ANGLE_MAX);
   c.vPitch += (w2 * (pitchTarget - c.pitch) - damp * c.vPitch) * dt;
@@ -799,7 +805,7 @@ function updateCab(dt, swingAcc, longAcc, baseAy, moving) {
   // Bucket pushing into the ground jolts the cab with uneven, irregular pulses
   const dig = state.digging ? DIG_SHAKE * (Math.sin(state.time * 37) + 0.6 * Math.sin(state.time * 53 + 1)) : 0;
   cab.position.y = c.y + shake + dig;
-  cab.rotation.set(c.pitch + shake * 0.15 + dig * 0.2, 0, c.roll + shake * 0.1);
+  cab.rotation.set(c.pitch + shake * 0.15 + dig * 0.2, c.yaw, c.roll + shake * 0.1);
 }
 
 function update(dt) {
@@ -813,7 +819,8 @@ function update(dt) {
   const L = clamp(fwd - turn, -1, 1);
   const R = clamp(fwd + turn, -1, 1);
   const speed = (L + R) / 2 * DRIVE_SPEED;
-  state.heading += (R - L) * 0.5 * TURN_RATE * dt;
+  const turnRate = (R - L) * 0.5 * TURN_RATE;
+  state.heading += turnRate * dt;
   const dirX = Math.sin(state.heading), dirZ = Math.cos(state.heading);
   const nx = clamp(state.px + dirX * speed * dt, -WORLD / 2 + 8, WORLD / 2 - 8);
   const nz = clamp(state.pz + dirZ * speed * dt, -WORLD / 2 + 8, WORLD / 2 - 8);
@@ -870,8 +877,13 @@ function update(dt) {
   state.base.speed = speed;
   state.base.ax += (clamp(axRaw, -15, 15) - state.base.ax) * (1 - Math.exp(-8 * dt));
   const moving = clamp(Math.abs(speed) / DRIVE_SPEED + Math.abs(state.swingVel) / SWING_RATE, 0, 1);
+  // Steering: sideways acceleration (speed × turn rate) leans the cab, and turn changes twist it
+  state.base.lat += (speed * turnRate - state.base.lat) * (1 - Math.exp(-8 * dt));
+  const turnAccRaw = (turnRate - state.base.turnRate) * invDt;
+  state.base.turnRate = turnRate;
+  state.base.turnAcc += (clamp(turnAccRaw, -10, 10) - state.base.turnAcc) * (1 - Math.exp(-12 * dt));
   updateJointAccel(dt);
-  updateCab(dt, swingAcc, state.base.ax, state.base.ay, moving);
+  updateCab(dt, swingAcc, state.base.ax, state.base.ay, moving, state.base.lat, state.base.turnAcc);
 
   // Digging / dumping at the bucket tip
   tipObj.getWorldPosition(tipW);
