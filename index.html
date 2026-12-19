@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JCB Excavator Simulator</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: "Segoe UI", Arial, sans-serif; }
+    canvas { display: block; }
+    .panel { position: absolute; background: rgba(0, 0, 0, 0.55); color: #fff; border-radius: 8px; padding: 10px 14px; font-size: 14px; line-height: 1.6; user-select: none; }
+    #hud { top: 12px; left: 12px; min-width: 230px; }
+    #hud .label { color: #ffc20e; font-weight: 600; }
+    #help { top: 12px; right: 12px; max-width: 300px; font-size: 13px; }
+    #help kbd { background: #ffc20e; color: #111; border-radius: 3px; padding: 0 5px; font-weight: 700; }
+    #msg { bottom: 24px; left: 50%; transform: translateX(-50%); font-size: 18px; font-weight: 600; opacity: 0; transition: opacity 0.4s; pointer-events: none; }
+    #start { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(10, 20, 30, 0.7); color: #fff; cursor: pointer; }
+    #start div { text-align: center; }
+    #start h1 { color: #ffc20e; margin: 0 0 10px; font-size: 42px; letter-spacing: 2px; }
+    #start p { font-size: 16px; }
+  </style>
+</head>
+<body>
+  <div id="hud" class="panel">
+    <div><span class="label">Status:</span> <span id="hudStatus">Idle</span></div>
+    <div><span class="label">Drive speed:</span> <span id="hudSpeed">0.0 m/s</span></div>
+    <div><span class="label">Bucket load:</span> <span id="hudBucket">0.00 / 2.5 m³</span></div>
+    <div><span class="label">Delivered to zone:</span> <span id="hudDelivered">0.0 / 30 m³</span></div>
+  </div>
+
+  <div id="help" class="panel">
+    <div><b>Drive:</b> <kbd>W</kbd> <kbd>S</kbd> forward / reverse</div>
+    <div><b>Steer tracks:</b> <kbd>A</kbd> <kbd>D</kbd></div>
+    <div><b>Swing cab:</b> <kbd>Q</kbd> <kbd>E</kbd></div>
+    <div><b>Boom:</b> <kbd>R</kbd> up / <kbd>F</kbd> down</div>
+    <div><b>Arm:</b> <kbd>T</kbd> extend / <kbd>G</kbd> retract</div>
+    <div><b>Bucket:</b> <kbd>Y</kbd> curl / <kbd>H</kbd> open</div>
+    <div><b>Dump soil:</b> <kbd>X</kbd></div>
+    <div><b>Camera:</b> <kbd>C</kbd> cab / chase view, drag mouse &amp; wheel</div>
+    <hr />
+    <div>Dig by lowering the bucket into the ground (auto-fills). Carry soil and dump it in the <span style="color:#ff7a1a">orange zone</span> to complete the mission (30 m³).</div>
+  </div>
+
+  <div id="msg" class="panel"></div>
+
+  <div id="start">
+    <div>
+      <h1>JCB EXCAVATOR</h1>
+      <p>Click to start</p>
+      <p>W/A/S/D drive &middot; R/F/T/G/Y/H arm controls &middot; X dump</p>
+    </div>
+  </div>
+
+  <script type="importmap">
+    { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+  </script>
+  <script type="module" src="main.js"></script>
+</body>
+</html>
