@@ -38,6 +38,7 @@ const EXHAUST_SWAY = 0.02;      // exhaust stack sway from engine vibration (rad
 const SMOKE_MAX = 48;           // exhaust smoke puffs in the pool
 const SMOKE_RATE = 10;          // puffs per second at full engine load
 const SMOKE_LIFE = 3;           // seconds a smoke puff lives
+const TRACK_RESPONSE = 3;       // track belt spin-up and braking response (1/s)
 const ATTACH_ROLL_LEAN = 0.003;  // cab roll per unit tilt acceleration (rad per rad/s²)
 const BUCKET_KICK = 0.1;    // cab bounce per unit bucket acceleration (m/s² per rad/s²)
 const DIG_SHAKE = 0.012;    // cab jolt while the bucket digs into the ground (m)
@@ -318,16 +319,70 @@ const sprocketGeo = new THREE.CylinderGeometry(0.3, 0.3, 0.32, 8).rotateZ(Math.P
 const rollerGeo = new THREE.CylinderGeometry(0.2, 0.2, 0.08, 8).rotateZ(Math.PI / 2);
 const slewGeo = new THREE.CylinderGeometry(1.05, 1.05, 0.14, 12);
 addPart(machine, slewGeo, mDark, 0, 0.78, 0);                    // slew ring
+
+// Track loop: top run moves toward the front (+Z) when the belt drives forward
+const TRACK_HALF = 2.35, TRACK_C_Y = 0.4, TRACK_R = 0.36;
+const TRACK_TOP = TRACK_C_Y + TRACK_R, TRACK_BOTTOM = TRACK_C_Y - TRACK_R;
+const TRACK_STRAIGHT = 2 * TRACK_HALF, TRACK_ARC = Math.PI * TRACK_R;
+const TRACK_LEN = 2 * TRACK_STRAIGHT + 2 * TRACK_ARC;
+const CLEATS = 20;
+const cleatGeo = new THREE.BoxGeometry(0.75, 0.06, 0.14);
+const wheelSpin = [];  // {mesh, r, side}: idlers, sprockets and rollers that turn with the belt
+const cleats = [];     // {mesh, side, u}: grousers that travel around the loop
 for (const s of [-1, 1]) {
   addBox(machine, 0.75, 0.7, 4.8, mRubber, s * 1.2, 0.35, 0);    // track belt
   addBox(machine, 0.95, 0.08, 4.3, mYellow, s * 1.2, 0.9, 0);    // track fender
   addBox(machine, 0.12, 0.3, 4.4, mDark, s * 1.6, 0.5, 0);       // track frame
-  for (let z = -2.1; z <= 2.1; z += 0.525) {
-    addBox(machine, 0.06, 0.5, 0.22, mDark, s * 1.63, 0.35, z);  // track grousers
+  for (let i = 0; i < CLEATS; i++) {
+    cleats.push({ mesh: addPart(machine, cleatGeo, mDark, s * 1.2, TRACK_TOP, 0), side: s, u: i * TRACK_LEN / CLEATS });
   }
-  addPart(machine, idlerGeo, mSteel, s * 1.2, 0.4, 2.35);        // front idler
-  addPart(machine, sprocketGeo, mDark, s * 1.2, 0.4, -2.35);     // rear sprocket
-  addPart(machine, rollerGeo, mDark, s * 1.2, 0.2, 0);           // track roller
+  wheelSpin.push({ mesh: addPart(machine, idlerGeo, mSteel, s * 1.2, TRACK_C_Y, TRACK_HALF), r: TRACK_R, side: s });    // front idler
+  wheelSpin.push({ mesh: addPart(machine, sprocketGeo, mDark, s * 1.2, TRACK_C_Y, -TRACK_HALF), r: 0.3, side: s });     // rear sprocket
+  wheelSpin.push({ mesh: addPart(machine, rollerGeo, mDark, s * 1.2, 0.2, 0), r: 0.2, side: s });                       // track roller
+}
+
+// Position and tangent angle (rotation.x) of a point at distance u around the track loop
+const trackPose = { y: 0, z: 0, a: 0 };
+function trackPoint(u) {
+  if (u < TRACK_STRAIGHT) {
+    trackPose.z = -TRACK_HALF + u; trackPose.y = TRACK_TOP; trackPose.a = 0;
+    return;
+  }
+  u -= TRACK_STRAIGHT;
+  if (u < TRACK_ARC) {
+    const phi = Math.PI / 2 - u / TRACK_R;
+    trackPose.z = TRACK_HALF + TRACK_R * Math.cos(phi);
+    trackPose.y = TRACK_C_Y + TRACK_R * Math.sin(phi);
+    trackPose.a = Math.PI / 2 - phi;
+    return;
+  }
+  u -= TRACK_ARC;
+  if (u < TRACK_STRAIGHT) {
+    trackPose.z = TRACK_HALF - u; trackPose.y = TRACK_BOTTOM; trackPose.a = Math.PI;
+    return;
+  }
+  u -= TRACK_STRAIGHT;
+  const phi = -Math.PI / 2 - u / TRACK_R;
+  trackPose.z = -TRACK_HALF + TRACK_R * Math.cos(phi);
+  trackPose.y = TRACK_C_Y + TRACK_R * Math.sin(phi);
+  trackPose.a = Math.PI / 2 - phi;
+}
+
+// cmdL / cmdR: commanded belt speed per side (m/s)
+function updateTracks(dt, cmdL, cmdR) {
+  const tr = state.track;
+  const k = 1 - Math.exp(-TRACK_RESPONSE * dt);
+  tr.vL += (cmdL - tr.vL) * k;
+  tr.vR += (cmdR - tr.vR) * k;
+  tr.dL += tr.vL * dt;
+  tr.dR += tr.vR * dt;
+  for (const w of wheelSpin) w.mesh.rotation.x = (w.side < 0 ? tr.dL : tr.dR) / w.r;
+  for (const c of cleats) {
+    const dist = c.side < 0 ? tr.dL : tr.dR;
+    trackPoint((((c.u + dist) % TRACK_LEN) + TRACK_LEN) % TRACK_LEN);
+    c.mesh.position.set(c.side * 1.2, trackPose.y, trackPose.z);
+    c.mesh.rotation.x = trackPose.a;
+  }
 }
 
 // Upper body (swings around Y)
@@ -516,6 +571,8 @@ const state = {
   boom: -0.2, arm: 0.6, bucket: -0.3, tilt: 0,
   load: 0, delivered: 0,
   swingVel: 0, time: 0,
+  // Track belt speed (m/s, lags drive commands) and travelled distance for each side (left, right)
+  track: { vL: 0, vR: 0, dL: 0, dR: 0 },
   cab: { y: 0, vy: 0, roll: 0, vRoll: 0, pitch: 0, vPitch: 0, yaw: 0, vYaw: 0 },
   // Filtered chassis motion that drives the cab
   base: { y: 0, vy: 0, ay: 0, speed: 0, ax: 0, turnRate: 0, turnAcc: 0, lat: 0 },
@@ -950,6 +1007,7 @@ function update(dt) {
   const turn = k('KeyA') - k('KeyD');
   const L = clamp(fwd - turn, -1, 1);
   const R = clamp(fwd + turn, -1, 1);
+  updateTracks(dt, L * DRIVE_SPEED, R * DRIVE_SPEED);
   const speed = (L + R) / 2 * DRIVE_SPEED;
   const turnRate = (R - L) * 0.5 * TURN_RATE;
   state.heading += turnRate * dt;
