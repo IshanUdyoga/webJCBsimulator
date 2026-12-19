@@ -17,6 +17,10 @@
     #start div { text-align: center; }
     #start h1 { color: #ffc20e; margin: 0 0 10px; font-size: 42px; letter-spacing: 2px; }
     #start p { font-size: 16px; }
+    #partTags { position: absolute; inset: 0; pointer-events: none; display: none; }
+    .tag { position: absolute; left: 0; top: 0; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; background: #ffc20e; color: #111; font: 700 12px/22px "Segoe UI", Arial, sans-serif; text-align: center; box-shadow: 0 0 0 2px #111; }
+    #partLegend { left: 12px; bottom: 12px; display: none; font-size: 13px; line-height: 1.5; }
+    #partLegend b { color: #ffc20e; }
   </style>
 </head>
 <body>
@@ -37,6 +41,7 @@
     <div><b>Tilt bucket:</b> <kbd>U</kbd> / <kbd>J</kbd></div>
     <div><b>Dump soil:</b> <kbd>X</kbd></div>
     <div><b>Camera:</b> <kbd>C</kbd> cab / chase view, drag mouse &amp; wheel</div>
+    <div><b>Part numbers:</b> <kbd>N</kbd> show / hide</div>
     <hr />
     <div>Dig by lowering the bucket into the ground (auto-fills). Carry soil and dump it in the <span style="color:#ff7a1a">orange zone</span> to complete the mission (30 m³).</div>
   </div>

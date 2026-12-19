@@ -34,6 +34,10 @@ const CAB_YAW_LEAN = 0.003;  // cab twist per unit steering acceleration (rad pe
 const ENGINE_HZ = 13;       // engine vibration frequency
 const ENGINE_SHAKE = 0.015; // max cab engine shake (m)
 const ATTACH_PITCH_LEAN = 0.004; // cab nod per unit boom/arm acceleration (rad per rad/s²)
+const EXHAUST_SWAY = 0.02;      // exhaust stack sway from engine vibration (rad)
+const SMOKE_MAX = 48;           // exhaust smoke puffs in the pool
+const SMOKE_RATE = 10;          // puffs per second at full engine load
+const SMOKE_LIFE = 3;           // seconds a smoke puff lives
 const ATTACH_ROLL_LEAN = 0.003;  // cab roll per unit tilt acceleration (rad per rad/s²)
 const BUCKET_KICK = 0.1;    // cab bounce per unit bucket acceleration (m/s² per rad/s²)
 const DIG_SHAKE = 0.012;    // cab jolt while the bucket digs into the ground (m)
@@ -336,7 +340,11 @@ addBox(upper, 2.2, 1.0, 0.9, mDark, 0, 0.75, -1.95);             // counterweigh
 addBox(upper, 1.1, 0.9, 2.0, mYellow, -0.45, 1.0, -0.8);         // engine bay
 for (const z of [-1.2, -1.0, -0.8]) addBox(upper, 0.9, 0.04, 0.08, mDark, -0.45, 1.47, z); // hood louvres
 addBox(upper, 0.04, 0.6, 1.0, mDark, -1.01, 1.0, -0.8);          // engine side grille
-addPart(upper, exhaustGeo, mDark, -0.85, 2.0, -1.3);             // exhaust stack
+const exhaustStack = new THREE.Group();
+exhaustStack.position.set(-0.85, 2.0, -1.3);
+upper.add(exhaustStack);
+addPart(exhaustStack, exhaustGeo, mDark, 0, 0, 0);               // exhaust stack, sways with the engine
+const exhaustTop = partAnchor(exhaustStack, 0, 0.72, 0);         // smoke source at the stack outlet
 for (const [x, z] of [[-1.0, -1.8], [0.1, -1.8], [-1.0, 0.2], [0.1, 0.2]]) {
   addBox(upper, 0.05, 0.4, 0.05, mDark, x, 1.65, z);             // railing posts
 }
@@ -523,6 +531,129 @@ armPivot.rotation.x = state.arm;
 tiltPivot.rotation.z = state.tilt;
 bucketPivot.rotation.x = state.bucket;
 
+// Part numbers: invisible anchors on each part, projected to screen each frame (toggle with N)
+function partAnchor(parent, x, y, z) {
+  const o = new THREE.Object3D();
+  o.position.set(x, y, z);
+  parent.add(o);
+  return o;
+}
+const PART_NAMES = [
+  'Left track', 'Right track', 'Slew ring', 'Counterweight', 'Engine bay', 'Exhaust stack',
+  'Operator cab', 'Boom', 'Arm', 'Tilt rotator', 'Bucket', 'Bucket teeth',
+];
+const partTags = [
+  partAnchor(machine, -1.2, 0.9, 0),
+  partAnchor(machine, 1.2, 0.9, 0),
+  partAnchor(machine, 0.9, 0.85, 0.6),
+  partAnchor(upper, 0, 1.6, -1.95),
+  partAnchor(upper, -0.45, 1.6, -0.8),
+  partAnchor(upper, -0.85, 2.3, -1.3),
+  partAnchor(cab, 0.55, 2.6, 0.3),
+  partAnchor(boomPivot, 0, 0.5, 1.8),
+  partAnchor(armPivot, 0, 0.5, 1.5),
+  partAnchor(tiltPivot, 0, 0.5, 0),
+  partAnchor(bucketPivot, 0, 0.45, -0.2),
+  partAnchor(bucketPivot, 0, -0.8, -0.85),
+].map((obj, i) => {
+  const tag = document.createElement('div');
+  tag.className = 'tag';
+  tag.textContent = String(i + 1);
+  return { obj, tag };
+});
+const tagLayer = document.createElement('div');
+tagLayer.id = 'partTags';
+const legend = document.createElement('div');
+legend.id = 'partLegend';
+legend.className = 'panel';
+PART_NAMES.forEach((name, i) => {
+  const row = document.createElement('div');
+  const num = document.createElement('b');
+  num.textContent = `${i + 1} `;
+  row.append(num, name);
+  legend.appendChild(row);
+  tagLayer.appendChild(partTags[i].tag);
+});
+document.body.append(tagLayer, legend);
+const labelCtl = { on: false };
+const labelW = new THREE.Vector3(), labelS = new THREE.Vector3();
+function setPartLabels(on) {
+  labelCtl.on = on;
+  tagLayer.style.display = legend.style.display = on ? 'block' : 'none';
+}
+function updatePartLabels() {
+  if (!labelCtl.on) return;
+  camera.updateMatrixWorld();
+  for (const p of partTags) {
+    // Camera looks down -Z, so a point in front of the camera has negative view-space z
+    p.obj.getWorldPosition(labelW);
+    if (labelW.applyMatrix4(camera.matrixWorldInverse).z > 0) {
+      p.tag.style.display = 'none';
+      continue;
+    }
+    p.obj.getWorldPosition(labelS).project(camera);
+    p.tag.style.display = 'block';
+    p.tag.style.transform = `translate(${(labelS.x + 1) * 0.5 * window.innerWidth}px, ${(1 - labelS.y) * 0.5 * window.innerHeight}px)`;
+  }
+}
+
+// ---------- Exhaust smoke ----------
+const SMOKE_GEO = new THREE.IcosahedronGeometry(0.35, 1);
+const WIND_X = 0.6, WIND_Z = 0.2;
+const smokePuffs = [];
+for (let i = 0; i < SMOKE_MAX; i++) {
+  const mat = new THREE.MeshBasicMaterial({ color: 0x9a9a9a, transparent: true, opacity: 0, depthWrite: false });
+  const mesh = new THREE.Mesh(SMOKE_GEO, mat);
+  mesh.visible = false;
+  scene.add(mesh);
+  smokePuffs.push({ mesh, mat, age: 0, base: 1, vx: 0, vy: 0, vz: 0, active: false });
+}
+let smokeNext = 0, smokeAcc = 0, smokeSeed = 4242;
+const smokeRand = () => (smokeSeed = (smokeSeed * 16807) % 2147483647) / 2147483647;
+const exhaustSrc = new THREE.Vector3();
+
+// load: 0–1 engine intensity; mvx/mvz: machine world velocity
+function updateExhaust(dt, load, mvx, mvz) {
+  const sway = EXHAUST_SWAY * (0.4 + load) * (0.7 + 0.3 * Math.sin(state.time * 0.9));
+  exhaustStack.rotation.x = sway * Math.sin(2 * Math.PI * ENGINE_HZ * state.time);
+  exhaustStack.rotation.z = 0.5 * sway * Math.sin(2 * Math.PI * ENGINE_HZ * 0.87 * state.time + 1.3) - 0.5 * state.base.lat * 0.1;
+
+  smokeAcc += SMOKE_RATE * load * dt;
+  exhaustTop.getWorldPosition(exhaustSrc);
+  while (smokeAcc >= 1) {
+    smokeAcc -= 1;
+    const p = smokePuffs[smokeNext];
+    smokeNext = (smokeNext + 1) % SMOKE_MAX;
+    p.active = true;
+    p.age = 0;
+    p.base = 0.6 + 0.3 * smokeRand();
+    p.mesh.position.set(exhaustSrc.x, exhaustSrc.y, exhaustSrc.z);
+    p.vx = mvx * 0.5 + WIND_X * (0.7 + 0.6 * smokeRand());
+    p.vy = 1.0 + 0.3 * smokeRand();
+    p.vz = mvz * 0.5 + WIND_Z * (0.7 + 0.6 * smokeRand());
+    p.mesh.visible = true;
+  }
+
+  const shade = 0.45 + 0.4 * (1 - load);
+  for (const p of smokePuffs) {
+    if (!p.active) continue;
+    p.age += dt;
+    if (p.age >= SMOKE_LIFE) {
+      p.active = false;
+      p.mesh.visible = false;
+      continue;
+    }
+    const m = p.mesh;
+    m.position.x += p.vx * dt;
+    m.position.y += p.vy * dt;
+    m.position.z += p.vz * dt;
+    const fade = p.age / SMOKE_LIFE;
+    m.scale.setScalar(p.base * (1 + 1.2 * fade));
+    p.mat.opacity = 0.5 * (1 - fade) * Math.min(1, p.age * 4);
+    p.mat.color.setRGB(shade, shade, shade);
+  }
+}
+
 const keys = {};
 const camCtl = { off: Math.PI, dist: 12, height: 4, cabView: false, dragging: false };
 let speedNow = 0;
@@ -549,6 +680,7 @@ window.addEventListener('keydown', e => {
   keys[e.code] = true;
   startAudio();
   if (e.code === 'KeyC') camCtl.cabView = !camCtl.cabView;
+  if (e.code === 'KeyN') setPartLabels(!labelCtl.on);
   if (e.code === 'Space') e.preventDefault();
 });
 window.addEventListener('keyup', e => { keys[e.code] = false; });
@@ -904,9 +1036,10 @@ function update(dt) {
   loadMesh.visible = state.load > 0.01;
   loadMesh.scale.y = Math.max(0.05, state.load / MAX_LOAD);
 
-  // Engine sound follows activity
+  // Engine sound and exhaust follow activity
+  const activity = clamp((Math.abs(fwd) + Math.abs(turn) + Math.abs(k('KeyQ') - k('KeyE')) + Math.abs(k('KeyR') - k('KeyF')) + Math.abs(k('KeyT') - k('KeyG')) + Math.abs(k('KeyY') - k('KeyH')) + Math.abs(k('KeyJ') - k('KeyU'))) / 2, 0, 1);
+  updateExhaust(dt, 0.15 + 0.85 * activity, dirX * speedNow, dirZ * speedNow);
   if (audioCtx) {
-    const activity = clamp((Math.abs(fwd) + Math.abs(turn) + Math.abs(k('KeyQ') - k('KeyE')) + Math.abs(k('KeyR') - k('KeyF')) + Math.abs(k('KeyT') - k('KeyG')) + Math.abs(k('KeyY') - k('KeyH')) + Math.abs(k('KeyJ') - k('KeyU'))) / 2, 0, 1);
     engineOsc.frequency.setTargetAtTime(35 + 30 * activity, audioCtx.currentTime, 0.1);
     engineGain.gain.setTargetAtTime(0.03 + 0.03 * activity, audioCtx.currentTime, 0.1);
   }
@@ -928,6 +1061,7 @@ function update(dt) {
   }
   camera.lookAt(camLook);
   firstFrame = false;
+  updatePartLabels();
 
   // HUD
   hud.status.textContent = statusText;
