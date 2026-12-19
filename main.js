@@ -51,6 +51,14 @@ const SOIL_SPREAD = 0.8;    // radius over which a landing particle spreads its 
 const REPOSE = 0.7;         // steepest stable slope, rise over run (about 35°)
 const RELAX_CELLS = 3;      // cells settled around each landing or digging point
 const RELAX_STEP = 0.35;    // share of an unstable slope moved per settling pass
+const WALK_SPEED = 1.5;     // operator walking speed on foot (m/s)
+const RUN_SPEED = 3.2;      // operator speed on foot while holding Shift (m/s)
+const WALK_TURN = 2.5;      // operator turn rate on foot (rad/s)
+const PERSON_RADIUS = 0.4;  // operator collision radius (m)
+const EXIT_TIME = 1.4;      // seconds the operator takes to climb out of the cab
+const EXIT_OFFSET = 3.2;    // ground spot the operator steps onto, from the machine centre (m)
+const BOARD_RANGE = 3.5;    // how close the operator must be to the cab door to climb back in (m)
+const ENGINE_SPINDOWN = 1.5; // engine wind-down and start-up response (1/s)
 
 const clamp = THREE.MathUtils.clamp;
 
@@ -591,11 +599,37 @@ const state = {
     bucket: { pos: -0.3, vel: 0, acc: 0 }, tilt: { pos: 0, vel: 0, acc: 0 },
   },
   digging: false,
+  // Operator: seated → exiting → onfoot (engine off) → boarding → seated (engine on)
+  operator: 'seated', transT: 0, transDur: EXIT_TIME, engineOn: true, engineLevel: 1,
+  person: { x: 0, y: 0, z: 0, heading: 0, walk: 0, amp: 0, fromX: 0, fromY: 0, fromZ: 0, toX: 0, toZ: 0 },
 };
 boomPivot.rotation.x = state.boom;
 armPivot.rotation.x = state.arm;
 tiltPivot.rotation.z = state.tilt;
 bucketPivot.rotation.x = state.bucket;
+
+// ---------- Operator on foot ----------
+const mSkin = new THREE.MeshStandardMaterial({ color: 0xe0b08a, roughness: 0.8, flatShading: true });
+const mShirt = new THREE.MeshStandardMaterial({ color: 0x2f6fb0, roughness: 0.8, flatShading: true });
+const headGeo = new THREE.DodecahedronGeometry(0.17, 0);
+const person = new THREE.Group();
+scene.add(person);
+addPart(person, headGeo, mSkin, 0, 1.72, 0);
+addBox(person, 0.5, 0.7, 0.3, mShirt, 0, 1.25, 0);     // torso
+addBox(person, 0.42, 0.1, 0.42, mYellow, 0, 1.92, 0);  // hard hat
+// Legs and arms hang from hip and shoulder pivots so they can swing while walking
+function limb(x, y, len, w, mat) {
+  const pivot = new THREE.Group();
+  pivot.position.set(x, y, 0);
+  person.add(pivot);
+  addBox(pivot, w, len, w + 0.04, mat, 0, -len / 2, 0);
+  return pivot;
+}
+const personLegs = [limb(-0.13, 0.9, 0.88, 0.2, mDark), limb(0.13, 0.9, 0.88, 0.2, mDark)];
+const personArms = [limb(-0.36, 1.5, 0.6, 0.16, mShirt), limb(0.36, 1.5, 0.6, 0.16, mShirt)];
+person.visible = false;
+const DOOR_LOCAL = new THREE.Vector3(1.2, 0.8, 0.3); // cab door floor, in cab space
+const doorV = new THREE.Vector3();
 
 // Part numbers: invisible anchors on each part, projected to screen each frame (toggle with N)
 function partAnchor(parent, x, y, z) {
@@ -747,6 +781,7 @@ window.addEventListener('keydown', e => {
   startAudio();
   if (e.code === 'KeyC') camCtl.cabView = !camCtl.cabView;
   if (e.code === 'KeyN') setPartLabels(!labelCtl.on);
+  if (e.code === 'KeyO') toggleOperator();
   if (e.code === 'Space') e.preventDefault();
 });
 window.addEventListener('keyup', e => { keys[e.code] = false; });
@@ -785,6 +820,46 @@ function flash(text) {
 // ---------- Simulation helpers ----------
 function blockedAt(x, z) {
   return obstacles.some(o => Math.hypot(o.x - x, o.z - z) < o.r + MACHINE_RADIUS);
+}
+
+function personBlocked(x, z) {
+  if (Math.hypot(state.px - x, state.pz - z) < MACHINE_RADIUS + PERSON_RADIUS) return true;
+  return obstacles.some(o => Math.hypot(o.x - x, o.z - z) < o.r + PERSON_RADIUS);
+}
+
+// O: climb out of a stopped excavator, or walk back to the cab and climb in
+function toggleOperator() {
+  const P = state.person;
+  const door = cab.localToWorld(doorV.copy(DOOR_LOCAL));
+  if (state.operator === 'seated') {
+    if (Math.abs(speedNow) > 0.05 || Math.abs(state.swingVel) > 0.02) {
+      flash('Stop the machine before getting out');
+      return;
+    }
+    const dx = door.x - state.px, dz = door.z - state.pz;
+    const len = Math.hypot(dx, dz) || 1;
+    P.fromX = door.x; P.fromY = door.y; P.fromZ = door.z;
+    P.toX = state.px + dx / len * EXIT_OFFSET;
+    P.toZ = state.pz + dz / len * EXIT_OFFSET;
+    P.x = P.fromX; P.y = P.fromY; P.z = P.fromZ;
+    P.heading = Math.atan2(P.toX - P.fromX, P.toZ - P.fromZ);
+    state.transT = 0;
+    state.transDur = EXIT_TIME;
+    state.operator = 'exiting';
+  } else if (state.operator === 'onfoot') {
+    const dist = Math.hypot(door.x - P.x, door.z - P.z);
+    if (dist > BOARD_RANGE) {
+      flash('Walk back to the cab to board');
+      return;
+    }
+    P.fromX = P.x; P.fromY = P.y; P.fromZ = P.z;
+    P.toX = door.x; P.toZ = door.z;
+    P.heading = Math.atan2(door.x - P.x, door.z - P.z);
+    state.transT = 0;
+    state.transDur = Math.max(0.6, dist / WALK_SPEED);
+    state.engineOn = true;
+    state.operator = 'boarding';
+  }
 }
 
 function dig(tip, dt) {
@@ -1089,7 +1164,7 @@ function updateCab(dt, swingAcc, longAcc, baseAy, moving, latAcc, turnAcc) {
   c.pitch += c.vPitch * dt;
 
   // Engine vibration, slightly stronger while working
-  const shake = Math.sin(2 * Math.PI * ENGINE_HZ * state.time) * ENGINE_SHAKE * (0.7 + 0.3 * moving);
+  const shake = Math.sin(2 * Math.PI * ENGINE_HZ * state.time) * ENGINE_SHAKE * (0.7 + 0.3 * moving) * state.engineLevel;
   // Bucket pushing into the ground jolts the cab with uneven, irregular pulses
   const dig = state.digging ? DIG_SHAKE * (Math.sin(state.time * 37) + 0.6 * Math.sin(state.time * 53 + 1)) : 0;
   cab.position.y = c.y + shake + dig;
@@ -1097,7 +1172,9 @@ function updateCab(dt, swingAcc, longAcc, baseAy, moving, latAcc, turnAcc) {
 }
 
 function update(dt) {
-  const k = c => (keys[c] ? 1 : 0);
+  // Machine controls only respond while the operator is seated
+  const seated = state.operator === 'seated';
+  const k = c => (seated && keys[c] ? 1 : 0);
   statusText = 'Idle';
   state.time += dt;
 
@@ -1182,7 +1259,7 @@ function update(dt) {
   if (spillRate > 0 && state.load > 0) {
     emitSoil(tipW, dirX, dirZ, spillRate, dt);
     statusText = k('KeyX') ? 'Dumping' : 'Spilling';
-  } else if (tipW.y < terrainH(tipW.x, tipW.z) - 0.05 && state.load < MAX_LOAD) {
+  } else if (state.engineLevel > 0.5 && tipW.y < terrainH(tipW.x, tipW.z) - 0.05 && state.load < MAX_LOAD) {
     state.digging = true;
     dig(tipW, dt);
   }
@@ -1206,20 +1283,84 @@ function update(dt) {
     engineGain.gain.setTargetAtTime(0.03 + 0.03 * activity, audioCtx.currentTime, 0.1);
   }
 
-  // Camera
+  updateExhaust(dt, (0.15 + 0.85 * activity) * state.engineLevel, dirX * speedNow, dirZ * speedNow);
+  if (audioCtx) {
+    engineOsc.frequency.setTargetAtTime(12 + (23 + 30 * activity) * state.engineLevel, audioCtx.currentTime, 0.1);
+    engineGain.gain.setTargetAtTime((0.03 + 0.03 * activity) * state.engineLevel, audioCtx.currentTime, 0.1);
+  }
+
+  // Operator: climbing out and back in, walking on foot, and engine wind-down
   upper.updateMatrixWorld(true);
+  const P = state.person;
+  const doorW = cab.localToWorld(doorV.copy(DOOR_LOCAL));
+  state.engineLevel += ((state.engineOn ? 1 : 0) - state.engineLevel) * (1 - Math.exp(-ENGINE_SPINDOWN * dt));
+  let walking = 0, walkRate = 0;
+  if (state.operator === 'exiting' || state.operator === 'boarding') {
+    state.transT = Math.min(1, state.transT + dt / state.transDur);
+    const t = state.transT;
+    P.x = P.fromX + (P.toX - P.fromX) * t;
+    P.z = P.fromZ + (P.toZ - P.fromZ) * t;
+    const gy = terrainH(P.x, P.z);
+    // Exiting drops from the door to the ground; boarding climbs from the ground back up to the door
+    P.y = state.operator === 'exiting' ? gy + (doorW.y - gy) * (1 - t) * (1 - t) : gy + (doorW.y - gy) * t * t;
+    walking = 1;
+    walkRate = Math.hypot(P.toX - P.fromX, P.toZ - P.fromZ) / state.transDur / WALK_SPEED;
+    if (state.transT >= 1) {
+      if (state.operator === 'exiting') {
+        state.operator = 'onfoot';
+        state.engineOn = false;
+        walking = 0;
+      } else if (state.engineLevel > 0.95) {
+        state.operator = 'seated';
+      }
+    }
+  } else if (state.operator === 'onfoot') {
+    P.heading += ((keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0)) * WALK_TURN * dt;
+    const fwdIn = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
+    const run = keys.ShiftLeft || keys.ShiftRight ? RUN_SPEED : WALK_SPEED;
+    const step = fwdIn * run * dt;
+    const sx = Math.sin(P.heading), sz = Math.cos(P.heading);
+    // Each axis is tested separately so the operator slides along walls
+    const ax = clamp(P.x + sx * step, -WORLD / 2 + 4, WORLD / 2 - 4);
+    const az = clamp(P.z + sz * step, -WORLD / 2 + 4, WORLD / 2 - 4);
+    if (!personBlocked(ax, P.z)) P.x = ax;
+    if (!personBlocked(P.x, az)) P.z = az;
+    P.y = terrainH(P.x, P.z);
+    walking = fwdIn ? 1 : 0;
+    walkRate = fwdIn * run / WALK_SPEED;
+  }
+  if (state.operator !== 'seated') {
+    person.visible = true;
+    person.position.set(P.x, P.y, P.z);
+    person.rotation.y = P.heading;
+    P.amp += (walking - P.amp) * (1 - Math.exp(-10 * dt));
+    P.walk += dt * 7 * Math.max(walkRate, 0.6 * walking);
+    const swing = Math.sin(P.walk) * P.amp;
+    personLegs[0].rotation.x = 0.5 * swing;
+    personLegs[1].rotation.x = -0.5 * swing;
+    personArms[0].rotation.x = -0.4 * swing;
+    personArms[1].rotation.x = 0.4 * swing;
+    statusText = state.operator === 'onfoot' ? 'On foot, engine off' : state.operator === 'exiting' ? 'Getting out' : 'Getting in';
+  } else {
+    person.visible = false;
+  }
+
+  // Camera
   const follow = 1 - Math.exp(-6 * dt);
-  if (camCtl.cabView) {
+  if (camCtl.cabView && seated) {
     camDesired.copy(cab.localToWorld(localV.set(0.55, 1.9, 0.5)));
     camLook.copy(cab.localToWorld(localV.set(0.55, 1.5, 12)));
     camera.position.copy(camDesired);
   } else {
-    const target = new THREE.Vector3(state.px, machine.position.y + 2.2, state.pz);
+    const onFoot = state.operator !== 'seated';
+    const tx = onFoot ? P.x : state.px;
+    const ty = onFoot ? P.y + 1.3 : machine.position.y + 2.2;
+    const tz = onFoot ? P.z : state.pz;
     const a = state.heading + camCtl.off;
-    camDesired.set(target.x + Math.sin(a) * camCtl.dist, target.y + camCtl.height, target.z + Math.cos(a) * camCtl.dist);
+    camDesired.set(tx + Math.sin(a) * camCtl.dist, ty + camCtl.height, tz + Math.cos(a) * camCtl.dist);
     if (firstFrame) camera.position.copy(camDesired);
     else camera.position.lerp(camDesired, follow);
-    camLook.copy(target);
+    camLook.set(tx, ty, tz);
   }
   camera.lookAt(camLook);
   firstFrame = false;
