@@ -12,7 +12,9 @@ const DUMP_RATE = 1.8;      // m³/s
 const DUMP_RADIUS = 1.6;
 const DRIVE_SPEED = 3.5;    // m/s
 const TURN_RATE = 0.9;      // rad/s at full track differential
-const SWING_RATE = 0.6;
+const SWING_RATE = 0.6;     // max swing speed (rad/s)
+const SWING_ACCEL = 0.5;    // swing speed-up (rad/s²)
+const SWING_BRAKE = 0.9;    // swing slow-down when released (rad/s²)
 const BOOM_RATE = 0.7;
 const ARM_RATE = 0.9;
 const BUCKET_RATE = 1.2;
@@ -21,6 +23,18 @@ const LIMITS = { boom: [-0.9, 0.7], arm: [-2.2, 1.9], bucket: [-2.2, 1.0], tilt:
 const MACHINE_RADIUS = 2.6;
 const ZONE = { x: 30, z: -25, size: 9 };
 const TARGET_VOLUME = 30;
+const CAB_HZ = 1.6;         // cab mount natural frequency
+const CAB_DAMPING = 0.3;    // cab mount damping ratio
+const CAB_STROKE = 0.06;    // max cab travel on its mounts (m)
+const CAB_ANGLE_MAX = 0.06; // max cab lean (rad)
+const CAB_ROLL_LEAN = 0.05; // cab lean per unit swing acceleration (rad per rad/s²)
+const CAB_PITCH_LEAN = 0.002; // cab nod per unit drive acceleration (rad per m/s²)
+const ENGINE_HZ = 13;       // engine vibration frequency
+const ENGINE_SHAKE = 0.015; // max cab engine shake (m)
+const ATTACH_PITCH_LEAN = 0.004; // cab nod per unit boom/arm acceleration (rad per rad/s²)
+const ATTACH_ROLL_LEAN = 0.003;  // cab roll per unit tilt acceleration (rad per rad/s²)
+const BUCKET_KICK = 0.1;    // cab bounce per unit bucket acceleration (m/s² per rad/s²)
+const DIG_SHAKE = 0.012;    // cab jolt while the bucket digs into the ground (m)
 
 const clamp = THREE.MathUtils.clamp;
 
@@ -329,18 +343,21 @@ addBox(upper, 1.15, 0.05, 0.05, mDark, -0.45, 1.85, 0.2);
 addBox(upper, 0.05, 0.05, 2.0, mDark, -1.0, 1.85, -0.8);
 addBox(upper, 0.05, 0.05, 2.0, mDark, 0.1, 1.85, -0.8);
 
-addBox(upper, 1.2, 1.4, 1.4, mYellow, 0.55, 1.5, 0.3);           // cab body
-addBox(upper, 1.35, 0.1, 1.55, mDark, 0.55, 2.25, 0.3);          // cab roof
-addBox(upper, 1.0, 0.9, 0.04, mGlass, 0.55, 1.65, 1.02);         // front windscreen
-addBox(upper, 0.04, 0.9, 1.1, mGlass, 1.17, 1.65, 0.3);          // right side window
-addBox(upper, 1.0, 0.8, 0.04, mGlass, 0.55, 1.6, -0.42);         // rear window
+// Cab group: body, glass and lights move on the cab mounts (vibration, lean)
+const cab = new THREE.Group();
+upper.add(cab);
+addBox(cab, 1.2, 1.4, 1.4, mYellow, 0.55, 1.5, 0.3);             // cab body
+addBox(cab, 1.35, 0.1, 1.55, mDark, 0.55, 2.25, 0.3);            // cab roof
+addBox(cab, 1.0, 0.9, 0.04, mGlass, 0.55, 1.65, 1.02);           // front windscreen
+addBox(cab, 0.04, 0.9, 1.1, mGlass, 1.17, 1.65, 0.3);            // right side window
+addBox(cab, 1.0, 0.8, 0.04, mGlass, 0.55, 1.6, -0.42);           // rear window
 for (const [x, z] of [[0.0, 1.0], [1.1, 1.0], [0.0, -0.4], [1.1, -0.4]]) {
-  addBox(upper, 0.08, 1.4, 0.08, mDark, x, 1.5, z);              // cab pillars
+  addBox(cab, 0.08, 1.4, 0.08, mDark, x, 1.5, z);                // cab pillars
 }
-addBox(upper, 0.2, 0.12, 0.06, mLight, 0.2, 1.95, 1.05);         // headlights
-addBox(upper, 0.2, 0.12, 0.06, mLight, 0.9, 1.95, 1.05);
-addPart(upper, beaconGeo, mBeacon, 0.55, 2.36, 0.3);             // roof beacon
-addBox(upper, 0.06, 0.35, 0.2, mDark, 1.25, 1.9, 0.9);           // mirror
+addBox(cab, 0.2, 0.12, 0.06, mLight, 0.2, 1.95, 1.05);           // headlights
+addBox(cab, 0.2, 0.12, 0.06, mLight, 0.9, 1.95, 1.05);
+addPart(cab, beaconGeo, mBeacon, 0.55, 2.36, 0.3);               // roof beacon
+addBox(cab, 0.06, 0.35, 0.2, mDark, 1.25, 1.9, 0.9);             // mirror
 addBox(upper, 0.8, 0.5, 0.5, mDark, -0.2, 0.5, 1.25);            // boom mount
 addBox(upper, 0.25, 0.12, 0.04, mTail, -0.6, 0.6, -2.42);        // tail lights
 addBox(upper, 0.25, 0.12, 0.04, mTail, 0.6, 0.6, -2.42);
@@ -488,6 +505,16 @@ const state = {
   px: 0, pz: 0, heading: 0,
   boom: -0.2, arm: 0.6, bucket: -0.3, tilt: 0,
   load: 0, delivered: 0,
+  swingVel: 0, time: 0,
+  cab: { y: 0, vy: 0, roll: 0, vRoll: 0, pitch: 0, vPitch: 0 },
+  // Filtered chassis motion that drives the cab
+  base: { y: 0, vy: 0, ay: 0, speed: 0, ax: 0 },
+  // Attachment joints: position, velocity and smoothed acceleration, used for cab reaction forces
+  joints: {
+    boom: { pos: -0.2, vel: 0, acc: 0 }, arm: { pos: 0.6, vel: 0, acc: 0 },
+    bucket: { pos: -0.3, vel: 0, acc: 0 }, tilt: { pos: 0, vel: 0, acc: 0 },
+  },
+  digging: false,
 };
 boomPivot.rotation.x = state.boom;
 armPivot.rotation.x = state.arm;
@@ -732,9 +759,53 @@ const camLook = new THREE.Vector3();
 const localV = new THREE.Vector3();
 let firstFrame = true;
 
+// Smoothed acceleration of each attachment joint, computed from its angle
+function updateJointAccel(dt) {
+  const f = 1 - Math.exp(-15 * dt);
+  const angles = { boom: state.boom, arm: state.arm, bucket: state.bucket, tilt: state.tilt };
+  for (const key in angles) {
+    const j = state.joints[key];
+    const vel = (angles[key] - j.pos) / Math.max(dt, 1e-4);
+    const acc = (vel - j.vel) / Math.max(dt, 1e-4);
+    j.pos = angles[key];
+    j.vel = vel;
+    j.acc += (clamp(acc, -40, 40) - j.acc) * f;
+  }
+}
+
+// Cab on spring-damper mounts: chassis shocks, swing and drive accelerations, attachment reaction and digging jolts move it
+function updateCab(dt, swingAcc, longAcc, baseAy, moving) {
+  const c = state.cab, J = state.joints;
+  const w = 2 * Math.PI * CAB_HZ;
+  const w2 = w * w, damp = 2 * CAB_DAMPING * w;
+
+  c.vy += (-w2 * c.y - damp * c.vy - baseAy - J.bucket.acc * BUCKET_KICK) * dt;
+  c.y += c.vy * dt;
+  if (Math.abs(c.y) > CAB_STROKE) {
+    c.y = clamp(c.y, -CAB_STROKE, CAB_STROKE);
+    c.vy = 0;
+  }
+
+  const rollTarget = clamp(swingAcc * CAB_ROLL_LEAN + J.tilt.acc * ATTACH_ROLL_LEAN, -CAB_ANGLE_MAX, CAB_ANGLE_MAX);
+  c.vRoll += (w2 * (rollTarget - c.roll) - damp * c.vRoll) * dt;
+  c.roll += c.vRoll * dt;
+
+  const pitchTarget = clamp(-longAcc * CAB_PITCH_LEAN + (J.boom.acc + J.arm.acc) * ATTACH_PITCH_LEAN, -CAB_ANGLE_MAX, CAB_ANGLE_MAX);
+  c.vPitch += (w2 * (pitchTarget - c.pitch) - damp * c.vPitch) * dt;
+  c.pitch += c.vPitch * dt;
+
+  // Engine vibration, slightly stronger while working
+  const shake = Math.sin(2 * Math.PI * ENGINE_HZ * state.time) * ENGINE_SHAKE * (0.7 + 0.3 * moving);
+  // Bucket pushing into the ground jolts the cab with uneven, irregular pulses
+  const dig = state.digging ? DIG_SHAKE * (Math.sin(state.time * 37) + 0.6 * Math.sin(state.time * 53 + 1)) : 0;
+  cab.position.y = c.y + shake + dig;
+  cab.rotation.set(c.pitch + shake * 0.15 + dig * 0.2, 0, c.roll + shake * 0.1);
+}
+
 function update(dt) {
   const k = c => (keys[c] ? 1 : 0);
   statusText = 'Idle';
+  state.time += dt;
 
   // Tracks: forward/back on both sides, steering by differential
   const fwd = k('KeyW') - k('KeyS');
@@ -755,8 +826,14 @@ function update(dt) {
   speedNow = speed;
   if (fwd || turn) statusText = 'Driving';
 
-  // Upper body swing
-  upper.rotation.y += (k('KeyE') - k('KeyQ')) * SWING_RATE * dt;
+  // Upper body swing: ramps up to SWING_RATE and brakes to a stop when released
+  const swingKey = k('KeyE') - k('KeyQ');
+  const swingTarget = swingKey * SWING_RATE;
+  const swingLimit = (swingKey ? SWING_ACCEL : SWING_BRAKE) * dt;
+  const prevSwing = state.swingVel;
+  state.swingVel += clamp(swingTarget - state.swingVel, -swingLimit, swingLimit);
+  upper.rotation.y += state.swingVel * dt;
+  const swingAcc = (state.swingVel - prevSwing) / Math.max(dt, 1e-4);
 
   // Boom / arm / bucket
   state.boom = clamp(state.boom + (k('KeyF') - k('KeyR')) * BOOM_RATE * dt, ...LIMITS.boom);
@@ -781,11 +858,28 @@ function update(dt) {
   machine.updateMatrixWorld(true);
   updateHydraulics();
 
+  // Chassis vertical and longitudinal motion (filtered) drives the cab
+  const invDt = 1 / Math.max(dt, 1e-4);
+  if (firstFrame) state.base.y = machine.position.y;
+  const baseVy = (machine.position.y - state.base.y) * invDt;
+  const baseAyRaw = (baseVy - state.base.vy) * invDt;
+  state.base.y = machine.position.y;
+  state.base.vy = baseVy;
+  state.base.ay += (clamp(baseAyRaw, -60, 60) - state.base.ay) * (1 - Math.exp(-12 * dt));
+  const axRaw = (speed - state.base.speed) * invDt;
+  state.base.speed = speed;
+  state.base.ax += (clamp(axRaw, -15, 15) - state.base.ax) * (1 - Math.exp(-8 * dt));
+  const moving = clamp(Math.abs(speed) / DRIVE_SPEED + Math.abs(state.swingVel) / SWING_RATE, 0, 1);
+  updateJointAccel(dt);
+  updateCab(dt, swingAcc, state.base.ax, state.base.ay, moving);
+
   // Digging / dumping at the bucket tip
   tipObj.getWorldPosition(tipW);
+  state.digging = false;
   if (k('KeyX') && state.load > 0) {
     dump(tipW, dt);
   } else if (tipW.y < terrainH(tipW.x, tipW.z) - 0.05 && state.load < MAX_LOAD) {
+    state.digging = true;
     dig(tipW, dt);
   }
   checkToolHits();
@@ -809,8 +903,8 @@ function update(dt) {
   upper.updateMatrixWorld(true);
   const follow = 1 - Math.exp(-6 * dt);
   if (camCtl.cabView) {
-    camDesired.copy(upper.localToWorld(localV.set(0.55, 1.9, 0.5)));
-    camLook.copy(upper.localToWorld(localV.set(0.55, 1.5, 12)));
+    camDesired.copy(cab.localToWorld(localV.set(0.55, 1.9, 0.5)));
+    camLook.copy(cab.localToWorld(localV.set(0.55, 1.5, 12)));
     camera.position.copy(camDesired);
   } else {
     const target = new THREE.Vector3(state.px, machine.position.y + 2.2, state.pz);
