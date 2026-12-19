@@ -59,6 +59,20 @@ const EXIT_TIME = 1.4;      // seconds the operator takes to climb out of the ca
 const EXIT_OFFSET = 3.2;    // ground spot the operator steps onto, from the machine centre (m)
 const BOARD_RANGE = 3.5;    // how close the operator must be to the cab door to climb back in (m)
 const ENGINE_SPINDOWN = 1.5; // engine wind-down and start-up response (1/s)
+const TRUCK_MAX = 8;          // dump truck top speed (m/s)
+const TRUCK_REVERSE = 3;      // dump truck reverse speed (m/s)
+const TRUCK_ACCEL = 3;        // throttle response (m/s²)
+const TRUCK_BRAKE = 6;        // braking (m/s²)
+const TRUCK_COAST = 1.5;      // slow-down when the throttle is released (m/s²)
+const TRUCK_WHEELBASE = 4.5;  // front to rear axle distance (m)
+const TRUCK_STEER_MAX = 0.5;  // max front wheel angle (rad)
+const TRUCK_STEER_RATE = 2.5; // steering response (rad/s)
+const TRUCK_RADIUS = 3.2;     // truck collision radius (m)
+const TRUCK_CAPACITY = 8;     // bed capacity (m³)
+const TRUCK_TIP_MAX = 0.75;   // max bed tip angle (rad)
+const TRUCK_TIP_RATE = 0.5;   // bed tipping speed (rad/s)
+const TRUCK_POUR_TIP = 0.2;   // bed angle at which the load starts to slide out (rad)
+const TRUCK_POUR_RATE = 4;    // pour rate from a fully tipped bed (m³/s)
 
 const clamp = THREE.MathUtils.clamp;
 
@@ -600,7 +614,8 @@ const state = {
   },
   digging: false,
   // Operator: seated → exiting → onfoot (engine off) → boarding → seated (engine on)
-  operator: 'seated', transT: 0, transDur: EXIT_TIME, engineOn: true, engineLevel: 1,
+  operator: 'seated', vehicle: 'excavator', transT: 0, transDur: EXIT_TIME, engineOn: true, engineLevel: 1,
+  vehicle: 'excavator', // which vehicle the operator is in or last left: 'excavator' | 'truck'
   person: { x: 0, y: 0, z: 0, heading: 0, walk: 0, amp: 0, fromX: 0, fromY: 0, fromZ: 0, toX: 0, toZ: 0 },
 };
 boomPivot.rotation.x = state.boom;
@@ -629,7 +644,6 @@ const personLegs = [limb(-0.13, 0.9, 0.88, 0.2, mDark), limb(0.13, 0.9, 0.88, 0.
 const personArms = [limb(-0.36, 1.5, 0.6, 0.16, mShirt), limb(0.36, 1.5, 0.6, 0.16, mShirt)];
 person.visible = false;
 const DOOR_LOCAL = new THREE.Vector3(1.2, 0.8, 0.3); // cab door floor, in cab space
-const doorV = new THREE.Vector3();
 
 // Part numbers: invisible anchors on each part, projected to screen each frame (toggle with N)
 function partAnchor(parent, x, y, z) {
@@ -819,39 +833,62 @@ function flash(text) {
 
 // ---------- Simulation helpers ----------
 function blockedAt(x, z) {
+  if (Math.hypot(truck.px - x, truck.pz - z) < TRUCK_RADIUS + MACHINE_RADIUS) return true;
   return obstacles.some(o => Math.hypot(o.x - x, o.z - z) < o.r + MACHINE_RADIUS);
 }
 
 function personBlocked(x, z) {
   if (Math.hypot(state.px - x, state.pz - z) < MACHINE_RADIUS + PERSON_RADIUS) return true;
+  if (Math.hypot(truck.px - x, truck.pz - z) < TRUCK_RADIUS + PERSON_RADIUS) return true;
   return obstacles.some(o => Math.hypot(o.x - x, o.z - z) < o.r + PERSON_RADIUS);
 }
 
-// O: climb out of a stopped excavator, or walk back to the cab and climb in
+// Cab door of each vehicle (world position), where the operator climbs in and out
+function vehicleDoor(v) {
+  return v === 'truck' ? truckRoot.localToWorld(TRUCK_DOOR.clone()) : cab.localToWorld(DOOR_LOCAL.clone());
+}
+
+// Ground spot the operator steps onto when leaving a vehicle
+function vehicleExit(v, door) {
+  if (v === 'truck') {
+    const p = truckRoot.localToWorld(TRUCK_EXIT.clone());
+    return { x: p.x, z: p.z };
+  }
+  const dx = door.x - state.px, dz = door.z - state.pz;
+  const len = Math.hypot(dx, dz) || 1;
+  return { x: state.px + dx / len * EXIT_OFFSET, z: state.pz + dz / len * EXIT_OFFSET };
+}
+
+// O: climb out of a stopped vehicle, or walk back to the nearest cab and climb in
 function toggleOperator() {
   const P = state.person;
-  const door = cab.localToWorld(doorV.copy(DOOR_LOCAL));
   if (state.operator === 'seated') {
     if (Math.abs(speedNow) > 0.05 || Math.abs(state.swingVel) > 0.02) {
-      flash('Stop the machine before getting out');
+      flash('Stop the vehicle before getting out');
       return;
     }
-    const dx = door.x - state.px, dz = door.z - state.pz;
-    const len = Math.hypot(dx, dz) || 1;
+    const door = vehicleDoor(state.vehicle);
+    const exit = vehicleExit(state.vehicle, door);
     P.fromX = door.x; P.fromY = door.y; P.fromZ = door.z;
-    P.toX = state.px + dx / len * EXIT_OFFSET;
-    P.toZ = state.pz + dz / len * EXIT_OFFSET;
+    P.toX = exit.x; P.toZ = exit.z;
     P.x = P.fromX; P.y = P.fromY; P.z = P.fromZ;
     P.heading = Math.atan2(P.toX - P.fromX, P.toZ - P.fromZ);
     state.transT = 0;
     state.transDur = EXIT_TIME;
     state.operator = 'exiting';
   } else if (state.operator === 'onfoot') {
-    const dist = Math.hypot(door.x - P.x, door.z - P.z);
-    if (dist > BOARD_RANGE) {
-      flash('Walk back to the cab to board');
+    let best = null;
+    for (const v of ['excavator', 'truck']) {
+      const door = vehicleDoor(v);
+      const dist = Math.hypot(door.x - P.x, door.z - P.z);
+      if (!best || dist < best.dist) best = { v, door, dist };
+    }
+    if (best.dist > BOARD_RANGE) {
+      flash('Walk back to a vehicle to board');
       return;
     }
+    const { door, dist } = best;
+    state.vehicle = best.v;
     P.fromX = P.x; P.fromY = P.y; P.fromZ = P.z;
     P.toX = door.x; P.toZ = door.z;
     P.heading = Math.atan2(door.x - P.x, door.z - P.z);
@@ -899,11 +936,11 @@ function queueRelax(x, z) {
 }
 
 // Launches soil particles from the bucket tip, taking their volume out of the load
-function emitSoil(tip, dirX, dirZ, rate, dt) {
+function emitSoil(vessel, tip, dirX, dirZ, rate, dt) {
   soilAcc += rate * dt;
-  while (soilAcc >= SOIL_PARTICLE && state.load >= SOIL_PARTICLE && sCount < SOIL_MAX) {
+  while (soilAcc >= SOIL_PARTICLE && vessel.load >= SOIL_PARTICLE && sCount < SOIL_MAX) {
     soilAcc -= SOIL_PARTICLE;
-    state.load -= SOIL_PARTICLE;
+    vessel.load -= SOIL_PARTICLE;
     const o = sCount * 3;
     sPos[o] = tip.x + (soilRand() - 0.5) * 0.4;
     sPos[o + 1] = tip.y;
@@ -970,8 +1007,9 @@ function updateSoil(dt) {
     sPos[o] += sVel[o] * dt;
     sPos[o + 1] += sVel[o + 1] * dt;
     sPos[o + 2] += sVel[o + 2] * dt;
-    if (sPos[o + 1] <= terrainH(sPos[o], sPos[o + 2]) + SOIL_SIZE / 2) {
-      depositSoil(sPos[o], sPos[o + 2], SOIL_PARTICLE);
+    const caught = catchInBed(sPos[o], sPos[o + 1], sPos[o + 2]);
+    if (caught || sPos[o + 1] <= terrainH(sPos[o], sPos[o + 2]) + SOIL_SIZE / 2) {
+      if (!caught) depositSoil(sPos[o], sPos[o + 2], SOIL_PARTICLE);
       sCount--;
       const l = sCount * 3;
       for (let j = 0; j < 3; j++) { sPos[o + j] = sPos[l + j]; sVel[o + j] = sVel[l + j]; }
@@ -1174,7 +1212,9 @@ function updateCab(dt, swingAcc, longAcc, baseAy, moving, latAcc, turnAcc) {
 function update(dt) {
   // Machine controls only respond while the operator is seated
   const seated = state.operator === 'seated';
-  const k = c => (seated && keys[c] ? 1 : 0);
+  const inExc = seated && state.vehicle === 'excavator';
+  const inTruck = seated && state.vehicle === 'truck';
+  const k = c => (inExc && keys[c] ? 1 : 0);
   statusText = 'Idle';
   state.time += dt;
 
@@ -1198,6 +1238,11 @@ function update(dt) {
   }
   speedNow = speed;
   if (fwd || turn) statusText = 'Driving';
+  const pour = updateTruck(dt, inTruck);
+  if (inTruck) {
+    speedNow = truck.speed;
+    statusText = truck.tip > 0.05 ? 'Bed raised' : Math.abs(truck.speed) > 0.1 ? 'Driving truck' : 'Truck idle';
+  }
 
   // Upper body swing: ramps up to SWING_RATE and brakes to a stop when released
   const swingKey = k('KeyE') - k('KeyQ');
@@ -1257,11 +1302,17 @@ function update(dt) {
   const openness = clamp((SPILL_OPEN - state.bucket) / SPILL_FULL, 0, 1);
   const spillRate = k('KeyX') ? DUMP_RATE : SPILL_RATE * openness;
   if (spillRate > 0 && state.load > 0) {
-    emitSoil(tipW, dirX, dirZ, spillRate, dt);
+    emitSoil(state, tipW, dirX, dirZ, spillRate, dt);
     statusText = k('KeyX') ? 'Dumping' : 'Spilling';
-  } else if (state.engineLevel > 0.5 && tipW.y < terrainH(tipW.x, tipW.z) - 0.05 && state.load < MAX_LOAD) {
+  } else if (inExc && state.engineLevel > 0.5 && tipW.y < terrainH(tipW.x, tipW.z) - 0.05 && state.load < MAX_LOAD) {
     state.digging = true;
     dig(tipW, dt);
+  }
+  if (pour > 0 && truck.load > 0) {
+    // The bed's rear opening, spilling backwards as the bed tips
+    truck.bed.localToWorld(pourW.set(0, 0.3, -0.3));
+    emitSoil(truck, pourW, -Math.sin(truck.heading), -Math.cos(truck.heading), pour, dt);
+    statusText = 'Tipping';
   }
   checkToolHits();
   updateFallingTrees(dt);
@@ -1277,22 +1328,19 @@ function update(dt) {
 
   // Engine sound and exhaust follow activity
   const activity = clamp((Math.abs(fwd) + Math.abs(turn) + Math.abs(k('KeyQ') - k('KeyE')) + Math.abs(k('KeyR') - k('KeyF')) + Math.abs(k('KeyT') - k('KeyG')) + Math.abs(k('KeyY') - k('KeyH')) + Math.abs(k('KeyJ') - k('KeyU'))) / 2, 0, 1);
-  updateExhaust(dt, 0.15 + 0.85 * activity, dirX * speedNow, dirZ * speedNow);
+  // Exhaust belongs to the excavator; the truck's engine sound follows its speed
+  const excLevel = state.vehicle === 'excavator' ? state.engineLevel : 0;
+  updateExhaust(dt, (0.15 + 0.85 * activity) * excLevel, dirX * speed, dirZ * speed);
+  const engAct = inTruck ? clamp(0.3 + Math.abs(truck.speed) / TRUCK_MAX, 0, 1) : activity;
   if (audioCtx) {
-    engineOsc.frequency.setTargetAtTime(35 + 30 * activity, audioCtx.currentTime, 0.1);
-    engineGain.gain.setTargetAtTime(0.03 + 0.03 * activity, audioCtx.currentTime, 0.1);
-  }
-
-  updateExhaust(dt, (0.15 + 0.85 * activity) * state.engineLevel, dirX * speedNow, dirZ * speedNow);
-  if (audioCtx) {
-    engineOsc.frequency.setTargetAtTime(12 + (23 + 30 * activity) * state.engineLevel, audioCtx.currentTime, 0.1);
-    engineGain.gain.setTargetAtTime((0.03 + 0.03 * activity) * state.engineLevel, audioCtx.currentTime, 0.1);
+    engineOsc.frequency.setTargetAtTime(12 + (23 + 30 * engAct) * state.engineLevel, audioCtx.currentTime, 0.1);
+    engineGain.gain.setTargetAtTime((0.03 + 0.03 * engAct) * state.engineLevel, audioCtx.currentTime, 0.1);
   }
 
   // Operator: climbing out and back in, walking on foot, and engine wind-down
   upper.updateMatrixWorld(true);
   const P = state.person;
-  const doorW = cab.localToWorld(doorV.copy(DOOR_LOCAL));
+  const doorW = vehicleDoor(state.vehicle);
   state.engineLevel += ((state.engineOn ? 1 : 0) - state.engineLevel) * (1 - Math.exp(-ENGINE_SPINDOWN * dt));
   let walking = 0, walkRate = 0;
   if (state.operator === 'exiting' || state.operator === 'boarding') {
@@ -1347,16 +1395,21 @@ function update(dt) {
 
   // Camera
   const follow = 1 - Math.exp(-6 * dt);
-  if (camCtl.cabView && seated) {
+  const onTruck = state.vehicle === 'truck';
+  if (camCtl.cabView && inExc) {
     camDesired.copy(cab.localToWorld(localV.set(0.55, 1.9, 0.5)));
     camLook.copy(cab.localToWorld(localV.set(0.55, 1.5, 12)));
     camera.position.copy(camDesired);
+  } else if (camCtl.cabView && inTruck) {
+    camDesired.copy(truckRoot.localToWorld(localV.set(0, 2.3, 1.8)));
+    camLook.copy(truckRoot.localToWorld(localV.set(0, 2.0, 12)));
+    camera.position.copy(camDesired);
   } else {
     const onFoot = state.operator !== 'seated';
-    const tx = onFoot ? P.x : state.px;
-    const ty = onFoot ? P.y + 1.3 : machine.position.y + 2.2;
-    const tz = onFoot ? P.z : state.pz;
-    const a = state.heading + camCtl.off;
+    const tx = onFoot ? P.x : onTruck ? truck.px : state.px;
+    const ty = onFoot ? P.y + 1.3 : (onTruck ? truckRoot.position.y : machine.position.y) + 2.2;
+    const tz = onFoot ? P.z : onTruck ? truck.pz : state.pz;
+    const a = (onTruck ? truck.heading : state.heading) + camCtl.off;
     camDesired.set(tx + Math.sin(a) * camCtl.dist, ty + camCtl.height, tz + Math.cos(a) * camCtl.dist);
     if (firstFrame) camera.position.copy(camDesired);
     else camera.position.lerp(camDesired, follow);
@@ -1369,12 +1422,145 @@ function update(dt) {
   // HUD
   hud.status.textContent = statusText;
   hud.speed.textContent = `${Math.abs(speedNow).toFixed(1)} m/s`;
-  hud.bucket.textContent = `${state.load.toFixed(2)} / ${MAX_LOAD} m³`;
+  hud.bucket.textContent = onTruck
+    ? `${truck.load.toFixed(2)} / ${TRUCK_CAPACITY} m³`
+    : `${state.load.toFixed(2)} / ${MAX_LOAD} m³`;
   hud.delivered.textContent = `${state.delivered.toFixed(1)} / ${TARGET_VOLUME} m³`;
   if (msgTimer > 0) {
     msgTimer -= dt;
     if (msgTimer <= 0) hud.msg.style.opacity = 0;
   }
+}
+
+// ---------- Dump truck ----------
+const TRUCK_DOOR = new THREE.Vector3(-1.15, 1.25, 2.4); // cab door, in truck space
+const TRUCK_EXIT = new THREE.Vector3(-3.0, 0, 2.4);     // ground spot the operator steps onto
+const truckRoot = new THREE.Group();
+truckRoot.rotation.order = 'YXZ'; // heading applied last, like the excavator
+scene.add(truckRoot);
+const truck = { px: 0, pz: 0, heading: 0, speed: 0, steer: 0, tip: 0, load: 0, bed: null };
+const pourW = new THREE.Vector3();
+const bedP = new THREE.Vector3();
+
+// Chassis and cab (truck space: front is +Z)
+addBox(truckRoot, 1.9, 0.5, 5.9, mDark, 0, 0.9, -0.35);
+addBox(truckRoot, 2.2, 1.5, 1.4, mYellow, 0, 1.9, 2.4);
+addBox(truckRoot, 1.9, 0.85, 0.05, mGlass, 0, 2.0, 3.13);
+for (const s of [-1, 1]) addBox(truckRoot, 0.05, 0.6, 0.9, mGlass, s * 1.12, 2.1, 2.4);
+addBox(truckRoot, 1.5, 0.4, 0.06, mRubber, 0, 1.2, 3.12);
+for (const s of [-1, 1]) {
+  addBox(truckRoot, 0.3, 0.2, 0.06, mLight, s * 0.75, 1.55, 3.13);
+  addBox(truckRoot, 0.25, 0.2, 0.06, mTail, s * 0.85, 1.1, -3.33);
+}
+addPart(truckRoot, beaconGeo, mBeacon, 0, 2.75, 2.4);
+
+// Tipping bed: hinged at its rear edge, lifted at the front by two hoist rams
+const truckBed = new THREE.Group();
+truckBed.position.set(0, 1.15, -2.9);
+truckRoot.add(truckBed);
+addBox(truckBed, 2.0, 0.1, 4.2, mDark, 0, 0.05, 2.1);
+for (const s of [-1, 1]) addBox(truckBed, 0.1, 0.9, 4.2, mYellow, s * 1.0, 0.55, 2.1);
+addBox(truckBed, 2.0, 0.9, 0.1, mYellow, 0, 0.55, 4.15);
+const truckLoad = addBox(truckBed, 1.9, 1, 4.0, mDirt, 0, 0.1, 2.1);
+truckLoad.visible = false;
+truck.bed = truckBed;
+for (const s of [-1, 1]) addHydraulic(anchor(truckRoot, s * 0.6, 0.9, 0.6), anchor(truckBed, s * 0.6, -0.05, 3.2));
+
+// Wheels: each sits in a steer group (front only) and a spin group (rolls with the truck)
+const truckWheelGeo = new THREE.CylinderGeometry(0.55, 0.55, 0.4, 12).rotateZ(Math.PI / 2);
+const truckHubGeo = new THREE.CylinderGeometry(0.3, 0.3, 0.44, 6).rotateZ(Math.PI / 2);
+const truckSpins = [];
+const truckSteers = [];
+function addTruckWheel(x, z, steers) {
+  const steer = new THREE.Group();
+  steer.position.set(x, 0.55, z);
+  truckRoot.add(steer);
+  const spin = new THREE.Group();
+  steer.add(spin);
+  addPart(spin, truckWheelGeo, mRubber, 0, 0, 0);
+  addPart(spin, truckHubGeo, mSteel, 0, 0, 0);
+  truckSpins.push(spin);
+  if (steers) truckSteers.push(steer);
+}
+for (const x of [-1.15, 1.15]) {
+  addTruckWheel(x, 2.4, true);
+  addTruckWheel(x, -1.5, false);
+  addTruckWheel(x, -2.7, false);
+}
+
+// Spawn at the first candidate spot clear of trees and rocks (obstacles are fixed, so this is deterministic)
+const TRUCK_SPAWNS = [[-22, 20], [-28, -8], [12, -34], [-12, 40], [36, 14], [-40, -30]];
+{
+  const spot = TRUCK_SPAWNS.find(([x, z]) => !inZone(x, z, 6)
+    && !obstacles.some(o => Math.hypot(o.x - x, o.z - z) < o.r + TRUCK_RADIUS + 1)) || TRUCK_SPAWNS[0];
+  truck.px = spot[0];
+  truck.pz = spot[1];
+}
+
+function truckBlockedAt(x, z) {
+  if (Math.hypot(state.px - x, state.pz - z) < TRUCK_RADIUS + MACHINE_RADIUS) return true;
+  return obstacles.some(o => Math.hypot(o.x - x, o.z - z) < o.r + TRUCK_RADIUS);
+}
+
+// Bed catch: a falling particle inside the open bed is added to the load instead of landing on the ground
+function catchInBed(x, y, z) {
+  if (truck.tip > 0.05 || truck.load + SOIL_PARTICLE > TRUCK_CAPACITY) return false;
+  bedP.set(x, y, z);
+  truckRoot.worldToLocal(bedP);
+  if (Math.abs(bedP.x) > 0.95 || bedP.z < -2.9 || bedP.z > 1.3 || bedP.y < 1.25 || bedP.y > 2.3) return false;
+  truck.load += SOIL_PARTICLE;
+  return true;
+}
+
+// Drives and steers the truck when the operator is in it, tips the bed, and places the truck on the terrain.
+// Returns the pour rate (m³/s) from the tipped bed.
+function updateTruck(dt, inTruck) {
+  const on = c => (inTruck && keys[c] ? 1 : 0);
+  const stopped = Math.abs(truck.speed) < 0.1;
+  // The bed must be lowered before driving
+  const throttle = truck.tip < 0.05 ? on('KeyW') - on('KeyS') : 0;
+  const target = throttle > 0 ? TRUCK_MAX : throttle < 0 ? -TRUCK_REVERSE : 0;
+  const rate = throttle === 0 ? TRUCK_COAST
+    : (truck.speed !== 0 && Math.sign(target) !== Math.sign(truck.speed) ? TRUCK_BRAKE : TRUCK_ACCEL);
+  truck.speed += clamp(target - truck.speed, -rate * dt, rate * dt);
+
+  const steerTarget = (on('KeyA') - on('KeyD')) * TRUCK_STEER_MAX;
+  truck.steer += clamp(steerTarget - truck.steer, -TRUCK_STEER_RATE * dt, TRUCK_STEER_RATE * dt);
+  truck.heading += truck.speed * Math.tan(truck.steer) / TRUCK_WHEELBASE * dt;
+
+  if (inTruck && stopped) {
+    truck.tip = clamp(truck.tip + (on('KeyR') - on('KeyF')) * TRUCK_TIP_RATE * dt, 0, TRUCK_TIP_MAX);
+  }
+
+  truckBed.rotation.x = -truck.tip;
+  const dirX = Math.sin(truck.heading), dirZ = Math.cos(truck.heading);
+  const nx = clamp(truck.px + dirX * truck.speed * dt, -WORLD / 2 + 8, WORLD / 2 - 8);
+  const nz = clamp(truck.pz + dirZ * truck.speed * dt, -WORLD / 2 + 8, WORLD / 2 - 8);
+  if (truckBlockedAt(nx, nz)) {
+    truck.speed *= 0.2;
+  } else {
+    truck.px = nx;
+    truck.pz = nz;
+  }
+
+  const frontH = terrainH(truck.px + dirX * 2.6, truck.pz + dirZ * 2.6);
+  const backH = terrainH(truck.px - dirX * 2.6, truck.pz - dirZ * 2.6);
+  const leftH = terrainH(truck.px + dirZ * 1.2, truck.pz - dirX * 1.2);
+  const rightH = terrainH(truck.px - dirZ * 1.2, truck.pz + dirX * 1.2);
+  truckRoot.position.set(truck.px, (frontH + backH + leftH + rightH) / 4, truck.pz);
+  truckRoot.rotation.set(-Math.atan2(frontH - backH, 5.2), truck.heading, Math.atan2(leftH - rightH, 2.4));
+  truckRoot.updateMatrixWorld(true);
+
+  for (const s of truckSpins) s.rotation.x += truck.speed * dt / 0.55;
+  for (const s of truckSteers) s.rotation.y = truck.steer;
+
+  truckLoad.visible = truck.load > 0.01;
+  const h = Math.max(0.05, 0.9 * truck.load / TRUCK_CAPACITY);
+  truckLoad.scale.y = h;
+  truckLoad.position.y = 0.1 + h / 2;
+
+  if (truck.tip <= TRUCK_POUR_TIP) return 0;
+  return TRUCK_POUR_RATE * (truck.tip - TRUCK_POUR_TIP) / (TRUCK_TIP_MAX - TRUCK_POUR_TIP);
 }
 
 // ---------- Loop ----------
